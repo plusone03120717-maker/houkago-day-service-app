@@ -249,6 +249,8 @@ type Props = {
   currentPlans: Record<string, CurrentPlan>
   /** 英会話に所属する児童（児童IDごと）。この児童だけ区分に「英会話」を出す */
   englishChoices: Record<string, EnglishUnitChoice>
+  /** 児発の教室だけに所属する児童。この児童は区分を「放デイ」ではなく「児発」と出す */
+  jihatsuChildIds?: string[]
   /** 承認・処理ができるか。システム管理者だけ true（施設長・スタッフは閲覧のみ） */
   canEdit?: boolean
   /** 承認したのに予定へ反映できなかった連絡。直すまで上に出し続ける */
@@ -283,15 +285,25 @@ function isEnglish(a: ServiceAssignment, english: EnglishUnitChoice | undefined)
   return !!english && a.serviceType === 'regular' && a.unitId === english.englishUnitId
 }
 
-/** 区分の表示名。英会話の教室に入れる放デイは「英会話」と出す */
-function assignmentLabel(a: ServiceAssignment, english: EnglishUnitChoice | undefined) {
-  return isEnglish(a, english) ? '英会話' : SERVICE_ASSIGNMENT_LABELS[a.serviceType]
+/**
+ * 区分のボタン・表示の名前。児発の児童は「放デイ」を「児発」に読みかえる。
+ * 区分の 'regular' は「その教室の本体のサービス」で、児発の教室に入れれば請求も児発になる
+ */
+function typeLabel(t: ServiceAssignmentType, jihatsu: boolean) {
+  const label = SERVICE_ASSIGNMENT_LABELS[t]
+  return jihatsu ? label.replace('放デイ', '児発') : label
 }
 
-/** 割り振りの1行表示。英会話は「英会話 15:00〜16:00」と出す */
-function assignmentSummary(a: ServiceAssignment, english: EnglishUnitChoice | undefined) {
+/** 区分の表示名。英会話の教室に入れる放デイは「英会話」と出す */
+function assignmentLabel(a: ServiceAssignment, english: EnglishUnitChoice | undefined, jihatsu: boolean) {
+  return isEnglish(a, english) ? '英会話' : typeLabel(a.serviceType, jihatsu)
+}
+
+/** 割り振りの1行表示。英会話は「英会話 15:00〜16:00」、児発は「児発 10:00〜12:00」と出す */
+function assignmentSummary(a: ServiceAssignment, english: EnglishUnitChoice | undefined, jihatsu: boolean) {
   const text = describeAssignment(a)
-  return isEnglish(a, english) ? text.replace(/^放デイ/, '英会話') : text
+  if (isEnglish(a, english)) return text.replace(/^放デイ/, '英会話')
+  return jihatsu ? text.replace('放デイ', '児発') : text
 }
 
 /** 割り振りの時刻欄。空欄は「指定なし」として扱う */
@@ -341,6 +353,7 @@ function AssignmentEditor({
   contact,
   value,
   english,
+  jihatsu = false,
   switchTime,
   hint,
   onChange,
@@ -349,6 +362,8 @@ function AssignmentEditor({
   value: ServiceAssignment
   /** 英会話に所属する児童のときだけ渡す */
   english?: EnglishUnitChoice
+  /** 児発の児童か。区分の「放デイ」を「児発」と出す */
+  jihatsu?: boolean
   /** 「両方」を押したときの切りかえの既定（学校のある日 16:30・休みの日 16:00） */
   switchTime?: string
   /** いつもの予定から入れたときの説明 */
@@ -400,7 +415,7 @@ function AssignmentEditor({
                 : 'border border-gray-300 bg-white text-gray-600 hover:bg-gray-50'
             }`}
           >
-            {SERVICE_ASSIGNMENT_LABELS[t]}
+            {typeLabel(t, jihatsu)}
           </button>
         ))}
         {english && (
@@ -431,7 +446,7 @@ function AssignmentEditor({
       )}
       {showBasic && (
         <TimeRange
-          label={englishSelected ? '英会話' : '放デイ'}
+          label={englishSelected ? '英会話' : jihatsu ? '児発' : '放デイ'}
           start={value.serviceStartTime}
           end={value.serviceEndTime}
           onStart={(v) => setTime('serviceStartTime', v)}
@@ -464,6 +479,7 @@ function ContactCard({
   reviewing,
   assignment,
   english,
+  jihatsu,
   places,
   onAssignmentChange,
   onReviewed,
@@ -487,6 +503,8 @@ function ContactCard({
   assignment: ServiceAssignment
   /** 英会話に所属する児童のときだけ渡す */
   english: EnglishUnitChoice | undefined
+  /** 児発の児童か。区分の「放デイ」を「児発」と出す */
+  jihatsu: boolean
   /** 送迎の場所を名前で出すための選択肢 */
   places: ChildTransportPlaces | undefined
   onAssignmentChange: (next: ServiceAssignment) => void
@@ -528,7 +546,7 @@ function ContactCard({
               ? 'キャンセル'
               : editable
                 ? '区分未定'
-                : assignmentLabel(assignment, english)}
+                : assignmentLabel(assignment, english, jihatsu)}
           </span>
           {hasTransport(c) && (
             <span className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 font-medium">
@@ -667,6 +685,7 @@ function ContactCard({
               contact={c}
               value={assignment}
               english={english}
+              jihatsu={jihatsu}
               switchTime={switchTime}
               hint={hint}
               onChange={onAssignmentChange}
@@ -689,7 +708,7 @@ function ContactCard({
               if (assignment.serviceType === 'both' && keep && sameTimes(keep, requested)) {
                 return (
                   <p className="mt-1.5 text-[11px] text-amber-700">
-                    ご希望の時間（{fmtTime(c.service_start_time) ?? '—'}〜{fmtTime(c.service_end_time) ?? '—'}）は自動で割り振れません。放デイと日中一時の時刻を入れ直してから承認してください
+                    ご希望の時間（{fmtTime(c.service_start_time) ?? '—'}〜{fmtTime(c.service_end_time) ?? '—'}）は自動で割り振れません。{jihatsu ? '児発' : '放デイ'}と日中一時の時刻を入れ直してから承認してください
                   </p>
                 )
               }
@@ -714,7 +733,7 @@ function ContactCard({
         ) : (
           needsApproval(c) &&
           approval === 'approved' && (
-            <p className="mt-1 text-xs text-gray-500">{assignmentSummary(assignment, english)}</p>
+            <p className="mt-1 text-xs text-gray-500">{assignmentSummary(assignment, english, jihatsu)}</p>
           )
         )}
       </div>
@@ -797,6 +816,7 @@ export function ParentContactsBoard({
   transportPlaces,
   currentPlans,
   englishChoices,
+  jihatsuChildIds = [],
   canEdit = true,
   unappliedContacts = [],
   switchTimes = {},
@@ -1123,7 +1143,7 @@ export function ParentContactsBoard({
         </div>
         <p className="text-xs text-gray-500 mt-1">
           保護者が送るのは「利用したい時間」と「送迎の希望」だけです。
-          放デイ・日中一時のどちらでお預かりするかは、承認するときにここで決めてください
+          放デイ（児発の子は「児発」）・日中一時のどちらでお預かりするかは、承認するときにここで決めてください
           （英会話の子は「英会話」を選ぶと英会話の予定に入ります）。
           送迎の時刻は聞いていません（承認した利用時間から決まります）。行き先・帰り先だけ保護者が選びます。
           承認した利用連絡はそのまま利用状況・出席管理の利用予定になります。
@@ -1297,6 +1317,7 @@ export function ParentContactsBoard({
                     contact={c}
                     value={assignment}
                     english={englishChoices[c.child_id]}
+                    jihatsu={jihatsuChildIds.includes(c.child_id)}
                     switchTime={switchTimes[c.id]}
                     onChange={(next) => setGroupAssignments((prev) => ({ ...prev, [g.key]: next }))}
                   />
@@ -1369,6 +1390,7 @@ export function ParentContactsBoard({
                         reviewing={reviewing}
                         assignment={assignmentOf(c)}
                         english={englishChoices[c.child_id]}
+                        jihatsu={jihatsuChildIds.includes(c.child_id)}
                         places={placesFor(c.child_id)}
                         onAssignmentChange={(next) =>
                           setAssignments((prev) => ({ ...prev, [c.id]: next }))

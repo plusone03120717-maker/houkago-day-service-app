@@ -165,14 +165,21 @@ export default async function ParentContactsPage() {
   const { data: childUnitsRaw } = childIds.length > 0
     ? await supabase
         .from('children_units')
-        .select('child_id, unit_id, units (name)')
+        .select('child_id, unit_id, units (name, service_type)')
         .in('child_id', childIds)
     : { data: [] }
   const childUnits = (childUnitsRaw ?? []) as unknown as {
     child_id: string
     unit_id: string
-    units: { name: string } | null
+    units: { name: string; service_type: string } | null
   }[]
+
+  // 児発の教室だけに所属する児童は、区分のボタンを「放デイ」ではなく「児発」と出す。
+  // 予定は児発の教室に入り、請求も児発で立つので、名前だけを合わせる
+  const jihatsuChildIds = [...new Set(childUnits.map((r) => r.child_id))].filter((id) => {
+    const types = childUnits.filter((r) => r.child_id === id).map((r) => r.units?.service_type)
+    return types.includes('development_support') && !types.includes('afterschool')
+  })
   const englishChoices: Record<string, EnglishUnitChoice> = {}
   for (const row of childUnits) {
     if (row.units?.name !== ENGLISH_UNIT_NAME) continue
@@ -230,6 +237,7 @@ export default async function ParentContactsPage() {
       transportPlaces={transportPlaces}
       currentPlans={currentPlans}
       englishChoices={englishChoices}
+      jihatsuChildIds={jihatsuChildIds}
       canEdit={canEdit}
       unappliedContacts={unappliedContacts}
       switchTimes={switchTimes}
