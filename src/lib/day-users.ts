@@ -107,6 +107,46 @@ export async function loadDayUsers(
     }
   }
 
+  // 保護者からお休みの連絡がある子も「お休み」に出す（処理の前・後どちらも）。
+  // 利用日を「予定ごと削除」した日は、予定・出欠記録が残らず上の一覧から消えるため、
+  // 英語・パソコンの子のお休みがどこにも出なかった（2026-11-30 スタッフから・勝俣姉妹）
+  const listed = new Set([...users, ...absent].map((u) => u.childId))
+  const { data: contacts, error: contactErr } = await client
+    .from('parent_attendance_contacts')
+    .select('child_id, children(name, name_kana)')
+    .eq('date', date)
+    .eq('status', 'absent')
+    .or('approval_status.is.null,approval_status.neq.rejected')
+  if (contactErr) throw contactErr
+  type Contact = { child_id: string; children: { name: string; name_kana?: string | null } | null }
+  const extra = ((contacts ?? []) as unknown as Contact[]).filter((c) => !listed.has(c.child_id))
+  if (extra.length > 0) {
+    // 連絡にはユニットがないので、その子の利用計画のユニットで英語・パソコン・デイを分ける
+    const { data: unitRows, error: unitErr } = await client
+      .from('usage_plans')
+      .select('child_id, start_date, units(name)')
+      .in('child_id', extra.map((c) => c.child_id))
+      .order('start_date', { ascending: false })
+    if (unitErr) throw unitErr
+    const unitOf = new Map<string, string | null>()
+    for (const r of (unitRows ?? []) as unknown as { child_id: string; units: { name: string } | null }[]) {
+      if (!unitOf.has(r.child_id)) unitOf.set(r.child_id, r.units?.name ?? null)
+    }
+    for (const c of extra) {
+      if (listed.has(c.child_id)) continue
+      listed.add(c.child_id)
+      const unitName = display.get(c.child_id)?.unitName ?? unitOf.get(c.child_id) ?? null
+      absent.push({
+        childId: c.child_id,
+        name: c.children?.name ?? display.get(c.child_id)?.name ?? '—',
+        kana: c.children?.name_kana ?? c.children?.name ?? '',
+        unitName,
+        course: unitCourseOf(unitName),
+        status: 'absent',
+      })
+    }
+  }
+
   const order: Record<UnitCourse, number> = { day: 0, english: 1, pc: 2 }
   const sort = (a: { course: UnitCourse; kana: string }, b: { course: UnitCourse; kana: string }) =>
     order[a.course] - order[b.course] || a.kana.localeCompare(b.kana, 'ja')
