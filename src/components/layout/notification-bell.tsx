@@ -74,7 +74,8 @@ export function NotificationBell({
       </Button>
 
       {open && (
-        <div className="absolute right-0 top-11 z-50 w-80 rounded-xl border border-gray-200 bg-white shadow-lg overflow-hidden">
+        // スマホ（幅360px以下）ではベルの右端にそろえると左が切れるので、画面の左右に余白を残して開く
+        <div className="fixed inset-x-3 top-16 sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 z-50 sm:w-80 rounded-xl border border-gray-200 bg-white shadow-lg overflow-hidden">
           <div className="px-4 py-2.5 border-b border-gray-100">
             <p className="text-sm font-semibold text-gray-900">お知らせ</p>
           </div>
