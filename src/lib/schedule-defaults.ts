@@ -425,3 +425,47 @@ export function resolveSlotFor(
     daytime_support_end_time: att?.daytime_support_end_time ?? plan?.daytimeSupportEndTime ?? null,
   })
 }
+
+/**
+ * 送迎管理でドライバー・車種だけを決めたとき（時刻は送らないとき）に、その向きの記録に入れる時刻。
+ *
+ * 送迎管理の画面は、記録に時刻がない向きは予定の時刻を出している。ドライバーだけ決めると
+ * 時刻が保存されず、出席管理では「—〜16:30」のようにお迎えの時刻が空のまま残っていた
+ * （2026-12-02 スタッフから・石原さん）。
+ *  - その向きの時刻（出発、なければ到着の10分前）がもう記録にあれば、何もしない（undefined）
+ *  - 反対側の欄（放デイ／日中一時）に時刻があれば、それを使う（欄を移すときに時刻を落とさない）
+ *  - どちらにもなければ、予定（利用計画、なければその日の予約）にその向きの送迎がある場合だけ、その時刻を使う
+ *    送迎区分がわからない予定（予約など）は、時刻があれば使う（画面と同じ）
+ */
+export function plannedTransportTimeFor(
+  direction: 'pickup' | 'dropoff',
+  slot: TransportSlot,
+  att: {
+    pickup_departure_time?: string | null
+    pickup_arrival_time?: string | null
+    dropoff_departure_time?: string | null
+    dropoff_arrival_time?: string | null
+    daytime_pickup_departure_time?: string | null
+    daytime_pickup_arrival_time?: string | null
+    daytime_dropoff_departure_time?: string | null
+    daytime_dropoff_arrival_time?: string | null
+  } | null | undefined,
+  plan: { transportType?: string | null; pickupTime: string | null; dropoffTime: string | null } | null | undefined
+): string | undefined {
+  const basic = direction === 'pickup'
+    ? transportTimeOf(att?.pickup_departure_time, att?.pickup_arrival_time)
+    : transportTimeOf(att?.dropoff_departure_time, att?.dropoff_arrival_time)
+  const day = direction === 'pickup'
+    ? transportTimeOf(att?.daytime_pickup_departure_time, att?.daytime_pickup_arrival_time)
+    : transportTimeOf(att?.daytime_dropoff_departure_time, att?.daytime_dropoff_arrival_time)
+  const [own, other] = slot === 'daytime' ? [day, basic] : [basic, day]
+  if (own) return undefined
+  if (other) return other
+  if (!plan) return undefined
+  if (plan.transportType) {
+    const hasDirection = plan.transportType === 'both' ||
+      plan.transportType === (direction === 'pickup' ? 'pickup_only' : 'dropoff_only')
+    if (!hasDirection) return undefined
+  }
+  return hhmm(direction === 'pickup' ? plan.pickupTime : plan.dropoffTime) ?? undefined
+}
