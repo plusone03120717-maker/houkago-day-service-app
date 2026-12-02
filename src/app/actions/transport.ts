@@ -7,6 +7,7 @@ import { buildRouteGroups, nearestNeighborSort, type RouteChildData } from '@/li
 import {
   fetchScheduleDefaults,
   isCancelMarkerOverride,
+  plannedTransportTimeFor,
   pickPrimaryPlanPerChild,
   resolveSlotFor,
   scheduleDefaultsToAttendanceFields,
@@ -815,7 +816,7 @@ function transportTimePatch(
  */
 export async function saveTransportRecord(input: TransportRecordInput) {
   if (await isTransportReadOnly()) return
-  const { childId, unitId, date, direction, time, driverMemberId, vehicleId } = input
+  const { childId, unitId, date, direction, driverMemberId, vehicleId } = input
   const supabase = await createClient()
 
   const { data: existingRaw } = await supabase
@@ -838,6 +839,27 @@ export async function saveTransportRecord(input: TransportRecordInput) {
   // 送迎管理は児童1人につき「お迎え」「お送り」1行ずつ。その1行を放デイ側・
   // 日中一時側のどちらの欄に書くかは、その日の利用のかたちから決まる。
   const slot = resolveSlotFor(direction, existing, plan)
+  // ドライバー・車種だけを決めたときも、画面に出ていた予定の時刻をいっしょに保存する（12/2）。
+  // ドライバーを外しただけ（未定に戻す）のときは補わない
+  const onlyClearingDriver = driverMemberId === null && vehicleId === undefined
+  let time = input.time
+  if (time === undefined && !onlyClearingDriver) {
+    // 利用計画がない子は、画面と同じくその日の予約の時刻を予定とみなす
+    let planned: { transportType?: string | null; pickupTime: string | null; dropoffTime: string | null } | null = plan
+    if (!planned) {
+      const { data: rsv } = await supabase
+        .from('usage_reservations')
+        .select('pickup_time, dropoff_time')
+        .eq('child_id', childId)
+        .eq('unit_id', unitId)
+        .eq('date', date)
+        .in('status', ['confirmed', 'reserved'])
+        .limit(1)
+        .maybeSingle()
+      planned = rsv ? { pickupTime: rsv.pickup_time ?? null, dropoffTime: rsv.dropoff_time ?? null } : null
+    }
+    time = plannedTransportTimeFor(direction, slot, existing, planned)
+  }
   const patch: Record<string, unknown> = {}
 
   if (direction === 'pickup' && slot === 'daytime') {
