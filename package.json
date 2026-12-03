@@ -23,7 +23,8 @@
     "verify:approval-premade": "tsx scripts/verify-approval-premade.ts",
     "verify:attendance-safeguards": "tsx scripts/verify-attendance-safeguards.ts",
     "verify:easy-switch": "tsx scripts/verify-easy-switch.ts",
-    "verify:planned-transport-time": "tsx scripts/verify-planned-transport-time.ts"
+    "verify:planned-transport-time": "tsx scripts/verify-planned-transport-time.ts",
+    "verify:contact-quick": "tsx scripts/verify-contact-quick.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",

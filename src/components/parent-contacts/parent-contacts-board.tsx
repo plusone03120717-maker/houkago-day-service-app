@@ -24,8 +24,6 @@ import {
   defaultAssignment,
   validateAssignment,
   describeAssignment,
-  fitRequestedTimes,
-  differsFromRequest,
   SERVICE_ASSIGNMENT_TYPES,
   SERVICE_ASSIGNMENT_LABELS,
   SERVICE_ASSIGNMENT_BADGE,
@@ -35,7 +33,12 @@ import {
 import { placeLabel, type ChildTransportPlaces, type LocationType, toPlaceValue } from '@/lib/transport-place'
 import type { AbsentHandling } from '@/lib/parent-contact-schedule'
 import { ABSENCE_REASON_PRESETS } from '@/components/attendance/absence-reason-input'
-import { serviceStartFromPickupArrival } from '@/lib/transport-timing'
+import {
+  planChange,
+  withRequestedTimes,
+  assignmentDiffersFromRequest,
+  type CurrentPlan,
+} from '@/lib/parent-contact-quick'
 
 type TransportType = 'none' | 'pickup_only' | 'dropoff_only' | 'both'
 type ApprovalStatus = 'pending' | 'approved' | 'rejected'
@@ -99,52 +102,9 @@ const TRANSPORT_LABELS: Record<TransportType, string> = {
   dropoff_only: '送りのみ',
 }
 
-/**
- * その日にすでに入っている予定の中身。
- * 毎週の利用スケジュールから作られた日も含めて、保護者側と同じ解決で出している。
- */
-export type CurrentPlan = {
-  serviceStartTime: string | null
-  serviceEndTime: string | null
-  transportType: TransportType | null
-}
-
-/**
- * 「新しい申し込み」ではなく「入っている予定の変更」かを判定する。
- *
- * 予定が入っている日に連絡が来た場合、時間か送迎が今と違えば変更の希望。
- * ここを見分けられないと、変更のつもりで送られた連絡を新規と同じように
- * 承認してしまい、いまの時間のまま予定が残る。
- */
-function planChange(c: Contact, current: CurrentPlan | undefined) {
-  if (!current || c.status !== 'attending') return null
-  // 保護者が送ってくる開始時刻は「学校に着く時刻」なので、
-  // 記録されている利用開始（事業所に着く時刻）と比べるときは10分を足してそろえる。
-  // そろえないと、同じ内容の連絡がいつも「予定の変更」に見えてしまう
-  const requestedStart = fmtTime(c.service_start_time)
-  const usesPickup = c.transport_type === 'pickup_only' || c.transport_type === 'both'
-  const comparableStart =
-    requestedStart && usesPickup ? serviceStartFromPickupArrival(requestedStart) : requestedStart
-  const same =
-    comparableStart === (current.serviceStartTime ?? null) &&
-    fmtTime(c.service_end_time) === (current.serviceEndTime ?? null) &&
-    c.transport_type === (current.transportType ?? 'none')
-  return { current, changed: !same }
-}
-
-/**
- * いまの予定の割り振りに、保護者が希望した時刻を当てはめる（@/lib/parent-contact-service の fitRequestedTimes）。
- * daySwitch はその日の切りかえの既定（学校のある日 16:30・休みの日 16:00）。
- */
-function withRequestedTimes(c: Contact, a: ServiceAssignment, daySwitch?: string | null): ServiceAssignment {
-  return fitRequestedTimes(a, c.service_start_time, c.service_end_time, daySwitch)
-}
-
-/** 承認しようとしている時間が、保護者の希望とずれているか */
-function assignmentDiffersFromRequest(c: Contact, a: ServiceAssignment): boolean {
-  const usesPickup = c.transport_type === 'pickup_only' || c.transport_type === 'both'
-  return differsFromRequest(a, c.service_start_time, c.service_end_time, usesPickup, serviceStartFromPickupArrival)
-}
+// その日にいま入っている予定の型と、予定の変更かどうか・希望とのずれの判定は、
+// スタッフ LINE の承認画面と共通（@/lib/parent-contact-quick）
+export type { CurrentPlan } from '@/lib/parent-contact-quick'
 
 /** 割り振りの時刻が同じか（区分の時間だけを比べる） */
 function sameTimes(a: ServiceAssignment, b: ServiceAssignment) {
