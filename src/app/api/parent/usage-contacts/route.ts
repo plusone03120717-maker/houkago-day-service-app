@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest, NextResponse, after } from 'next/server'
+import { notifyContactRecipients } from '@/lib/line/contact-notice'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { getSessionUserId } from '@/lib/auth'
 import {
@@ -140,6 +141,16 @@ export async function POST(req: NextRequest) {
 
     const result = await saveUsageContactsForDates(adminClient, savable, entries!)
     if (result.error) return NextResponse.json({ error: result.error }, { status: 500 })
+
+    // 選んだスタッフのスタッフ LINE に知らせる（返事のあとで送る。失敗しても保護者の送信は止めない）
+    after(async () => {
+      try {
+        const r = await notifyContactRecipients(adminClient, childIds, savable)
+        if (r.skipped) console.warn('[parent/usage-contacts] notice skipped:', r.skipped)
+      } catch (e) {
+        console.error('[parent/usage-contacts] notice', e)
+      }
+    })
 
     return NextResponse.json({ ok: true, savedDates: savable, skipped })
   } catch (err) {
