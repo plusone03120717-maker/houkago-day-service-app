@@ -21,7 +21,6 @@ import {
 import { isDefaultParticipationChild, participatedNamesByAttendance, type ActivityParticipationRow } from './default-activities'
 import { loadManagedCopays } from '@/lib/kokuhoren/upper-limit-targets'
 import {
-  TWO_SEGMENT_DAYTIME_BILLING,
   daytimeBillableMinutes,
   morningSegmentOf,
   segmentMinutes,
@@ -519,17 +518,6 @@ export async function buildMonthInvoices(
     }
     if (missingDaytimeTime.length > 0) {
       warnings.push(`日中一時支援の利用時間が未入力の日があります: ${summarizeDates(missingDaytimeTime)}`)
-    }
-    // 1日に2回使った日の数え方は町にまだ確かめていない（@/lib/daytime-morning）。スタッフが気づけるように出す
-    const twoSegmentDates = daytimeDays.filter((d) => d.twoSegments).map((d) => d.date)
-    if (twoSegmentDates.length > 0) {
-      warnings.push(
-        `日中一時を1日に2回（朝と放デイのあと）使った日があります: ${summarizeDates(twoSegmentDates)}。` +
-        (TWO_SEGMENT_DAYTIME_BILLING === 'combined'
-          ? '2回の合計の時間で1日分として計算しています'
-          : '朝とあとを別々に時間区分を決めて計算しています') +
-        '（町の決まりは確認中）',
-      )
     }
     if (daytimeCopay > 0) {
       lines.push({

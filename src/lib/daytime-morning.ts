@@ -148,12 +148,12 @@ export function morningPickupTimes(morningStart: string): { departure: string; a
 // ─────────────────────────────────────────────────────────────
 
 /**
- * 1日に日中一時を2回（朝と夕方）使った日の数え方。町の決まりはまだ確かめていない（2026-12-04）。
+ * 1日に日中一時を2回（朝と夕方）使った日の数え方。町に確かめ、1日のトータルの時間で1日分と決まった（2026-12-05）。
  *
  *  - 'combined' … 1日として数え、2回の合計の時間で時間区分を決める（単位は1日分）。いまはこちら
  *  - 'separate' … 朝・夕方をそれぞれ別に時間区分を決めて、単位を足す
  *
- * 町に確かめて変えるときは、ここを書きかえるだけでよい（@/lib/billing/copay-invoice が使う）。
+ * 町の決まりが変わったときは、ここを書きかえるだけでよい（@/lib/billing/copay-invoice が使う）。
  */
 export type TwoSegmentDaytimeBilling = 'combined' | 'separate'
 export const TWO_SEGMENT_DAYTIME_BILLING: TwoSegmentDaytimeBilling = 'combined'
