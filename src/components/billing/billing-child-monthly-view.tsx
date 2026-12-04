@@ -23,6 +23,7 @@ import {
   type ComputedDay,
 } from '@/lib/billing/day-computation'
 import { daytimeAddError, defaultDaytimeEnd, movedTransportTimes, transportToMove } from '@/lib/billing/daytime-add'
+import { MORNING_CLEARED, morningSegmentOf } from '@/lib/daytime-morning'
 import { splitAbsentAdditionDates, ABSENT_ADDITION_MONTHLY_LIMIT } from '@/lib/billing/absent-limit'
 
 // ─────────────────────────────────────────────────────────────
@@ -54,6 +55,9 @@ type DailyAttendance = {
   daytime_support: boolean
   daytime_support_start_time: string | null
   daytime_support_end_time: string | null
+  /** 朝の日中一時（放デイの前にもう1回使う分・@/lib/daytime-morning） */
+  daytime_morning_start_time: string | null
+  daytime_morning_end_time: string | null
   daytime_pickup_arrival_time: string | null
   daytime_dropoff_arrival_time: string | null
   service_form_override: number | null
@@ -102,7 +106,7 @@ function getDaysInMonth(yearMonth: string): string[] {
 
 const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土']
 const ATTENDANCE_COLUMNS =
-  'id, date, status, check_in_time, check_out_time, service_start_time, service_end_time, pickup_type, pickup_arrival_time, dropoff_arrival_time, daytime_support, daytime_support_start_time, daytime_support_end_time, daytime_pickup_arrival_time, daytime_dropoff_arrival_time, service_form_override'
+  'id, date, status, check_in_time, check_out_time, service_start_time, service_end_time, pickup_type, pickup_arrival_time, dropoff_arrival_time, daytime_support, daytime_support_start_time, daytime_support_end_time, daytime_morning_start_time, daytime_morning_end_time, daytime_pickup_arrival_time, daytime_dropoff_arrival_time, service_form_override'
 const CATEGORY_COLORS: Record<ServiceItem['category'], string> = {
   '基本': 'bg-teal-100 text-teal-700',
   '加算': 'bg-indigo-100 text-indigo-700',
@@ -617,6 +621,7 @@ export function BillingChildMonthlyView({
     if (!att || !att.daytime_support) return
     if (!window.confirm(
       `${parseInt(dateStr.slice(8))}日の日中一時を外しますか？\n` +
+      (morningSegmentOf(att) ? '朝の日中一時もいっしょに外します。\n' : '') +
       '日中一時の利用と時刻を消し、日中一時の送迎（往・復）は放課後デイの送迎に戻します。'
     )) return
     setSaving(`daytime-${dateStr}`)
@@ -642,6 +647,8 @@ export function BillingChildMonthlyView({
       daytime_support: false,
       daytime_support_start_time: null,
       daytime_support_end_time: null,
+      // 朝の日中一時（放デイの前の分）もいっしょに消す。お迎えは下で放デイの欄へ戻る
+      ...MORNING_CLEARED,
     }
     for (const direction of ['pickup', 'dropoff'] as const) {
       // 日中一時の欄にあって放デイの欄が空なら戻す。時刻は放デイの開始・終了に合わせる（追加のときと同じ決め方）
@@ -658,6 +665,58 @@ export function BillingChildMonthlyView({
     }
     // 日中一時の項目に手で付けた印が残っていると、外しても請求に入ったままになる
     const recError = await deleteManualRecordsFor(dateStr, ['daytime_support', 'daytime_pickup', 'daytime_dropoff'])
+    if (recError) return fail(recError)
+    const { data, error } = await supabase
+      .from('daily_attendance')
+      .update(update)
+      .eq('id', att.id)
+      .select(ATTENDANCE_COLUMNS)
+      .single()
+    if (error || !data) return fail(error?.message ?? '記録がありません')
+    setAttendances((prev) => prev.map((a) => a.id === att.id ? (data as unknown as typeof a) : a))
+    setSaving(null)
+    scheduleRecalc()
+  }
+
+  // ── 朝の日中一時（放デイの前の分）だけを外す ─────────────────
+  // あとの日中一時は残す。朝のお迎え（日中一時の欄）は、放デイのお迎えへ戻す
+  // （その日最初に来るのが放デイになるため。時刻は放デイの開始に着く形・日中一時を外すときと同じ）
+  const clearMorningDaytime = async (dateStr: string) => {
+    const att = attendances.find((a) => a.date === dateStr)
+    const morning = morningSegmentOf(att)
+    if (!att || !morning) return
+    if (!window.confirm(
+      `${parseInt(dateStr.slice(8))}日の朝の日中一時（${morning.start}〜${morning.end}）を外しますか？\n` +
+      'あとの日中一時は残します。朝のお迎え（日中一時の往）は放課後デイのお迎えに戻します。'
+    )) return
+    setSaving(`daytime-${dateStr}`)
+    const fail = (msg: string) => {
+      setSaving(null)
+      alert(`朝の日中一時を外せませんでした（${msg}）`)
+    }
+    const { data: full, error: readError } = await supabase
+      .from('daily_attendance')
+      .select('pickup_arrival_time, daytime_pickup_arrival_time, daytime_pickup_driver_member_id, daytime_pickup_vehicle_id')
+      .eq('id', att.id)
+      .single()
+    if (readError || !full) return fail(readError?.message ?? '記録がありません')
+    const row = full as unknown as Record<string, string | null>
+    const on = (v: string | null | undefined) => !!v && v > '00:00:00'
+    const hdStart = att.service_start_time?.slice(0, 5) ?? ''
+    const hdEnd = att.service_end_time?.slice(0, 5) ?? ''
+    const update: Record<string, string | null> = { ...MORNING_CLEARED }
+    if (on(row.daytime_pickup_arrival_time) && !on(row.pickup_arrival_time) && hdStart && hdEnd) {
+      const times = movedTransportTimes('pickup', hdStart, hdEnd)
+      update.pickup_departure_time = times.departure
+      update.pickup_arrival_time = times.arrival
+      update.pickup_driver_member_id = row.daytime_pickup_driver_member_id ?? null
+      update.pickup_vehicle_id = row.daytime_pickup_vehicle_id ?? null
+      for (const col of ['departure_time', 'arrival_time', 'driver_member_id', 'vehicle_id']) {
+        update[`daytime_pickup_${col}`] = null
+      }
+    }
+    // 日中一時の往に手で付けた印が残っていると、お迎えを戻しても日中一時の送迎加算に入ったままになる
+    const recError = await deleteManualRecordsFor(dateStr, ['daytime_pickup'])
     if (recError) return fail(recError)
     const { data, error } = await supabase
       .from('daily_attendance')
@@ -1500,15 +1559,39 @@ export function BillingChildMonthlyView({
                         </td>
                         {hasDaytimeItems && (
                           <>
-                            {/* 日中一時 開始時間 */}
+                            {/* 日中一時 開始時間。朝の日中一時（放デイの前の分）がある日は、その時間と「外す」を上に出す */}
                             <td className="border border-gray-200 px-1 py-1 text-center bg-purple-50/30">
                               {d.daytimeSupport ? (
-                                <input
-                                  type="time"
-                                  defaultValue={d.attendance?.daytime_support_start_time?.slice(0, 5) ?? ''}
-                                  className="text-xs border border-purple-200 rounded px-1 py-0.5 w-full text-center"
-                                  onBlur={(e) => updateDaytimeTimes(dateStr, 'daytime_support_start_time', e.target.value)}
-                                />
+                                <>
+                                  {(() => {
+                                    const morning = morningSegmentOf(d.attendance)
+                                    if (!morning) return null
+                                    return (
+                                      <div
+                                        className="mb-0.5 flex items-center justify-center gap-0.5 rounded bg-purple-100 px-1 text-[9px] font-medium text-purple-800 whitespace-nowrap"
+                                        title="この日は日中一時を2回使っています（朝の分と、放デイのあとの分）。下の時刻はあとの分"
+                                      >
+                                        朝 {morning.start}〜{morning.end}
+                                        {!readOnly && (
+                                          <button
+                                            type="button"
+                                            onClick={() => { if (saving !== `daytime-${dateStr}`) clearMorningDaytime(dateStr) }}
+                                            title="朝の日中一時を外す（あとの分は残す）"
+                                            className="ml-0.5 text-purple-500 hover:text-red-600"
+                                          >
+                                            ×
+                                          </button>
+                                        )}
+                                      </div>
+                                    )
+                                  })()}
+                                  <input
+                                    type="time"
+                                    defaultValue={d.attendance?.daytime_support_start_time?.slice(0, 5) ?? ''}
+                                    className="text-xs border border-purple-200 rounded px-1 py-0.5 w-full text-center"
+                                    onBlur={(e) => updateDaytimeTimes(dateStr, 'daytime_support_start_time', e.target.value)}
+                                  />
+                                </>
                               ) : (
                                 <span className="text-gray-300 text-xs">—</span>
                               )}

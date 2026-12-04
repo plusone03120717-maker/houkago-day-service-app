@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useState, useTransition } from 'react'
+import { useState, useTransition, type ReactNode } from 'react'
 import { formatDate, getTodayJST } from '@/lib/utils'
 import {
   Car,
@@ -24,12 +24,14 @@ import {
   defaultAssignment,
   validateAssignment,
   describeAssignment,
+  hasMorning,
   SERVICE_ASSIGNMENT_TYPES,
   SERVICE_ASSIGNMENT_LABELS,
   SERVICE_ASSIGNMENT_BADGE,
   type ServiceAssignment,
   type ServiceAssignmentType,
 } from '@/lib/parent-contact-service'
+import { defaultMorningSegment } from '@/lib/daytime-morning'
 import { placeLabel, type ChildTransportPlaces, type LocationType, toPlaceValue } from '@/lib/transport-place'
 import type { AbsentHandling } from '@/lib/parent-contact-schedule'
 import { ABSENCE_REASON_PRESETS } from '@/components/attendance/absence-reason-input'
@@ -57,6 +59,9 @@ type Contact = {
   assigned_service_end_time: string | null
   assigned_daytime_start_time: string | null
   assigned_daytime_end_time: string | null
+  /** 承認で決めた朝の日中一時（@/lib/daytime-morning） */
+  assigned_daytime_morning_start_time?: string | null
+  assigned_daytime_morning_end_time?: string | null
   transport_type: TransportType
   /** 保護者が指定した迎えに行く場所・送り届ける場所 */
   pickup_location_type: LocationType
@@ -112,7 +117,9 @@ function sameTimes(a: ServiceAssignment, b: ServiceAssignment) {
     a.serviceStartTime === b.serviceStartTime &&
     a.serviceEndTime === b.serviceEndTime &&
     a.daytimeStartTime === b.daytimeStartTime &&
-    a.daytimeEndTime === b.daytimeEndTime
+    a.daytimeEndTime === b.daytimeEndTime &&
+    (a.morningStartTime ?? null) === (b.morningStartTime ?? null) &&
+    (a.morningEndTime ?? null) === (b.morningEndTime ?? null)
   )
 }
 
@@ -273,16 +280,22 @@ function TimeRange({
   end,
   onStart,
   onEnd,
+  wide = false,
+  children,
 }: {
   label: string
   start: string | null
   end: string | null
   onStart: (v: string) => void
   onEnd: (v: string) => void
+  /** 長い名前（「朝の日中一時」など）のとき */
+  wide?: boolean
+  /** 時刻欄の右に置くもの（「外す」ボタンなど） */
+  children?: ReactNode
 }) {
   return (
     <div className="flex items-center gap-1.5 mt-1.5">
-      <span className="w-14 shrink-0 text-[11px] font-medium text-gray-600">{label}</span>
+      <span className={`${wide ? 'w-24' : 'w-14'} shrink-0 text-[11px] font-medium text-gray-600`}>{label}</span>
       <input
         type="time"
         aria-label={`${label}の開始時刻`}
@@ -298,6 +311,7 @@ function TimeRange({
         onChange={(e) => onEnd(e.target.value)}
         className="rounded border border-gray-300 px-1.5 py-1 text-xs text-gray-700"
       />
+      {children}
     </div>
   )
 }
@@ -334,6 +348,34 @@ function AssignmentEditor({
   const showDaytime = value.serviceType !== 'regular'
   const invalid = validateAssignment(value)
   const englishSelected = isEnglish(value, english)
+  // 朝の日中一時（放デイの前にもう1回・@/lib/daytime-morning）。「放デイ＋日中一時」のときだけ足せる。
+  // 足しただけで時刻がまだ空のときも欄を出しておく
+  const [morningOpen, setMorningOpen] = useState(false)
+  const morningShown =
+    value.serviceType === 'both' && (morningOpen || !!value.morningStartTime || !!value.morningEndTime)
+  // 朝の分を足せるのは、あとの日中一時が放デイのあとにある日（ふつうの形）
+  const eveningAfterBasic =
+    !value.daytimeStartTime || !value.serviceEndTime || value.daytimeStartTime >= value.serviceEndTime
+
+  /**
+   * 朝の分を足す。希望の開始が放デイの開始より前なら「希望の開始〜放デイの開始」を入れる。
+   * 放デイが希望の開始から始まっている（ふつうの「両方」の初期値）ときは、朝の開始＝希望の開始にして
+   * 終わりは空けておく。終わりを入れると放デイの開始もそこへ動く（setTime）
+   */
+  function addMorning() {
+    const d = defaultMorningSegment(contact.service_start_time, value.serviceStartTime)
+    setMorningOpen(true)
+    onChange({
+      ...value,
+      morningStartTime: d?.start ?? (contact.service_start_time?.slice(0, 5) || null),
+      morningEndTime: d?.end ?? null,
+    })
+  }
+
+  function removeMorning() {
+    setMorningOpen(false)
+    onChange({ ...value, morningStartTime: null, morningEndTime: null })
+  }
 
   // 英会話の児童は、放デイ系のボタンを押したら英会話以外の教室に入れる。
   // 英会話だけに所属する児童には「英会話」だけを出す（放デイを押しても英会話に入るため）
@@ -348,6 +390,10 @@ function AssignmentEditor({
     if (value.serviceType === 'both') {
       if (key === 'daytimeEndTime' && !value.serviceStartTime) next.serviceStartTime = v || null
       if (key === 'serviceStartTime' && !value.daytimeEndTime) next.daytimeEndTime = v || null
+      // 朝の日中一時の終わり＝放デイの始まり。放デイの開始が空か、朝の開始と同じ（希望の開始のまま）なら合わせる
+      if (key === 'morningEndTime' && v && (!value.serviceStartTime || value.serviceStartTime === value.morningStartTime)) {
+        next.serviceStartTime = v
+      }
     }
     onChange(next)
   }
@@ -394,8 +440,27 @@ function AssignmentEditor({
         )}
       </div>
 
+      {/* 朝の日中一時がある日は、使う順（日中一時 → 放デイ → 日中一時）に並べる */}
+      {morningShown && (
+        <TimeRange
+          label="朝の日中一時"
+          wide
+          start={value.morningStartTime ?? null}
+          end={value.morningEndTime ?? null}
+          onStart={(v) => setTime('morningStartTime', v)}
+          onEnd={(v) => setTime('morningEndTime', v)}
+        >
+          <button
+            type="button"
+            onClick={removeMorning}
+            className="text-[11px] text-red-500 hover:text-red-700 hover:underline"
+          >
+            外す
+          </button>
+        </TimeRange>
+      )}
       {/* 通しで使う日は日中一時が先に来ることが多いので、その順で並べる */}
-      {showDaytime && (
+      {showDaytime && !morningShown && (
         <TimeRange
           label="日中一時"
           start={value.daytimeStartTime}
@@ -413,9 +478,38 @@ function AssignmentEditor({
           onEnd={(v) => setTime('serviceEndTime', v)}
         />
       )}
+      {showDaytime && morningShown && (
+        <TimeRange
+          label="あとの日中一時"
+          wide
+          start={value.daytimeStartTime}
+          end={value.daytimeEndTime}
+          onStart={(v) => setTime('daytimeStartTime', v)}
+          onEnd={(v) => setTime('daytimeEndTime', v)}
+        />
+      )}
+      {value.serviceType === 'both' && !morningShown && (
+        <button
+          type="button"
+          onClick={addMorning}
+          disabled={!eveningAfterBasic}
+          title={eveningAfterBasic
+            ? '放デイの前にも日中一時を使う日（冬休みなど）に、朝の分を足します'
+            : '朝の日中一時は、日中一時が放デイのあとにある日にだけ足せます'}
+          className="mt-1.5 text-[11px] font-medium text-purple-700 hover:underline disabled:text-gray-300 disabled:no-underline"
+        >
+          ＋ 朝の日中一時を足す（放デイの前にも使う日）
+        </button>
+      )}
 
       {invalid ? (
         <p className="mt-1.5 text-[11px] text-red-600">{invalid}</p>
+      ) : hasMorning(value) ? (
+        <p className="mt-1.5 text-[11px] text-gray-400">
+          朝の日中一時がある日は、お迎えは日中一時の送迎（往）、帰りは日中一時の送迎（復）になり、
+          放デイの送迎は付きません。お迎え＝朝の開始時刻（事業所到着はその10分後）、
+          送り＝あとの日中一時の終了時刻に出発します
+        </p>
       ) : (
         <p className="mt-1.5 text-[11px] text-gray-400">
           承認すると、この利用時間から送迎の時刻が入ります。

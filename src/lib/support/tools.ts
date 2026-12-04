@@ -765,6 +765,8 @@ const FIELD_LABELS: Record<string, string> = {
   daytime_support: '日中一時の利用',
   daytime_support_start_time: '日中一時の開始時刻',
   daytime_support_end_time: '日中一時の終了時刻',
+  daytime_morning_start_time: '朝の日中一時（放デイの前）の開始時刻',
+  daytime_morning_end_time: '朝の日中一時（放デイの前）の終了時刻',
   daytime_pickup_departure_time: '日中一時 お迎えの出発時刻',
   daytime_pickup_arrival_time: '日中一時 お迎えの到着時刻',
   daytime_dropoff_departure_time: '日中一時 お送りの出発時刻',
@@ -885,6 +887,9 @@ function summarizeAttendance(row: Record<string, unknown>) {
       ? {
           利用: 'あり',
           時間: `${row.daytime_support_start_time ?? '未入力'}〜${row.daytime_support_end_time ?? '未入力'}`,
+          ...(row.daytime_morning_start_time || row.daytime_morning_end_time
+            ? { 朝の分: `${row.daytime_morning_start_time ?? '未入力'}〜${row.daytime_morning_end_time ?? '未入力'}` }
+            : {}),
           迎え: `出発 ${row.daytime_pickup_departure_time ?? '未入力'} / 到着 ${row.daytime_pickup_arrival_time ?? '未入力'}`,
           送り: `出発 ${row.daytime_dropoff_departure_time ?? '未入力'} / 到着 ${row.daytime_dropoff_arrival_time ?? '未入力'}`,
         }

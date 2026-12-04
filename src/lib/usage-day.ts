@@ -1,4 +1,5 @@
 import { CANCEL_MARKER_FIELDS } from '@/lib/schedule-defaults'
+import { MORNING_CLEARED } from '@/lib/daytime-morning'
 import { getBrowserUserId, type createClient } from '@/lib/supabase/client'
 
 type Client = ReturnType<typeof createClient>
@@ -26,6 +27,7 @@ export const ABSENT_CLEARED_FIELDS = {
   daytime_support: false,
   daytime_support_start_time: null,
   daytime_support_end_time: null,
+  ...MORNING_CLEARED,
   daytime_pickup_departure_time: null,
   daytime_pickup_arrival_time: null,
   daytime_dropoff_departure_time: null,

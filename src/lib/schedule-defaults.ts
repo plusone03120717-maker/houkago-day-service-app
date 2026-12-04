@@ -363,6 +363,8 @@ export type TransportSlotSource = {
   daytime_support?: boolean | null
   daytime_support_start_time?: string | null
   daytime_support_end_time?: string | null
+  /** 朝の日中一時（放デイの前・@/lib/daytime-morning）。あればお迎えは日中一時の欄 */
+  daytime_morning_start_time?: string | null
 }
 
 /**
@@ -397,8 +399,10 @@ export function resolveTransportSlot(
     return 'daytime'
   }
 
-  // 最初に施設へ入るのはどちらの始まりか。開始が無ければ終了で代用する
-  const daytimeStart = hhmm(s.daytime_support_start_time) ?? hhmm(s.daytime_support_end_time)
+  // 最初に施設へ入るのはどちらの始まりか。開始が無ければ終了で代用する。
+  // 朝の日中一時（放デイの前・@/lib/daytime-morning）がある日は、その開始が最初
+  const daytimeStart =
+    hhmm(s.daytime_morning_start_time) ?? hhmm(s.daytime_support_start_time) ?? hhmm(s.daytime_support_end_time)
   const serviceStart = hhmm(s.service_start_time)
   // 日中一時の方が先に始まるときだけ日中一時側。分からないときは放デイ側
   if (serviceStart && daytimeStart && daytimeStart < serviceStart) return 'daytime'
@@ -423,6 +427,8 @@ export function resolveSlotFor(
     daytime_support: att?.daytime_support ?? plan?.daytimeSupport ?? false,
     daytime_support_start_time: att?.daytime_support_start_time ?? plan?.daytimeSupportStartTime ?? null,
     daytime_support_end_time: att?.daytime_support_end_time ?? plan?.daytimeSupportEndTime ?? null,
+    // 朝の日中一時は記録にだけある（いつもの予定には無い）
+    daytime_morning_start_time: att?.daytime_morning_start_time ?? null,
   })
 }
 

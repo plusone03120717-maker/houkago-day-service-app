@@ -256,6 +256,7 @@ export default async function ChildSchedulePage({
         daytime_dropoff_departure_time, daytime_dropoff_arrival_time,
         daytime_pickup_driver_member_id, daytime_pickup_vehicle_id,
         daytime_dropoff_driver_member_id, daytime_dropoff_vehicle_id,
+        daytime_morning_start_time, daytime_morning_end_time,
         units(name)
       `)
       .eq('child_id', childId)
