@@ -34,6 +34,8 @@ type ContactRow = {
   assigned_service_start_time: string | null
   assigned_service_end_time: string | null
   assigned_daytime_start_time: string | null
+  assigned_daytime_morning_start_time: string | null
+  assigned_daytime_morning_end_time: string | null
   assigned_daytime_end_time: string | null
   transport_type: string | null
   note: string | null
@@ -67,6 +69,10 @@ function resultLabel(c: ContactRow): { text: string; className: string } {
 
 function assignedLabel(c: ContactRow): string | null {
   const parts: string[] = []
+  // 朝の日中一時（放デイの前）がある日は、使う順に出す
+  if (c.assigned_daytime_morning_start_time || c.assigned_daytime_morning_end_time) {
+    parts.push(`朝の日中一時 ${t(c.assigned_daytime_morning_start_time)}〜${t(c.assigned_daytime_morning_end_time)}`)
+  }
   if (c.assigned_service_start_time || c.assigned_service_end_time) {
     parts.push(`放デイ ${t(c.assigned_service_start_time)}〜${t(c.assigned_service_end_time)}`)
   }
@@ -91,7 +97,7 @@ export default async function ParentContactsHistoryPage({
   const { data } = await supabase
     .from('parent_attendance_contacts')
     .select(
-      'id, date, status, service_start_time, service_end_time, assigned_service_start_time, assigned_service_end_time, assigned_daytime_start_time, assigned_daytime_end_time, transport_type, note, reported_at, approval_status, absent_handling, reviewed_at, reviewed_by, apply_error, children (name)'
+      'id, date, status, service_start_time, service_end_time, assigned_service_start_time, assigned_service_end_time, assigned_daytime_start_time, assigned_daytime_end_time, assigned_daytime_morning_start_time, assigned_daytime_morning_end_time, transport_type, note, reported_at, approval_status, absent_handling, reviewed_at, reviewed_by, apply_error, children (name)'
     )
     .eq('is_new', false)
     .gte('date', from)

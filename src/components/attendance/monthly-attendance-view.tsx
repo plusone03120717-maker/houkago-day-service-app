@@ -8,6 +8,7 @@ import { createClient } from '@/lib/supabase/client'
 import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react'
 import { buildUsageRoster, eachDate } from '@/lib/usage-roster'
 import { ALL_UNITS } from '@/lib/attendance-board-data'
+import { morningSegmentOf } from '@/lib/daytime-morning'
 import type { Unit } from './attendance-board'
 
 const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土']
@@ -45,6 +46,9 @@ type MonthAttendance = {
   daytime_support: boolean | null
   daytime_support_start_time: string | null
   daytime_support_end_time: string | null
+  /** 朝の日中一時（放デイの前にもう1回・@/lib/daytime-morning） */
+  daytime_morning_start_time: string | null
+  daytime_morning_end_time: string | null
   children: { id: string; name: string; name_kana: string | null } | null
 }
 
@@ -122,7 +126,7 @@ export function MonthlyAttendanceView({
       .in('status', ['confirmed', 'reserved', 'cancel_waiting'])
     const attQuery = supabase
       .from('daily_attendance')
-      .select('child_id, unit_id, date, status, service_start_time, service_end_time, check_in_time, check_out_time, basic_service, daytime_support, daytime_support_start_time, daytime_support_end_time, children(id, name, name_kana)')
+      .select('child_id, unit_id, date, status, service_start_time, service_end_time, check_in_time, check_out_time, basic_service, daytime_support, daytime_support_start_time, daytime_support_end_time, daytime_morning_start_time, daytime_morning_end_time, children(id, name, name_kana)')
       .gte('date', monthStart)
       .lte('date', monthEnd)
     const planQuery = supabase
@@ -204,6 +208,8 @@ export function MonthlyAttendanceView({
     daytime: boolean
     daytimeStart: string | null
     daytimeEnd: string | null
+    /** 朝の日中一時（放デイの前の分）。ない日は null */
+    morning: { start: string; end: string } | null
     /** 並べ替え用：その日いちばん早い開始時刻 */
     sortKey: string
   }
@@ -245,7 +251,8 @@ export function MonthlyAttendanceView({
       const daytimeEnd = daytime
         ? fmtTime(att?.daytime_support_end_time) ?? planned.daytimeEnd
         : null
-      const starts = [basic ? start : null, daytime ? daytimeStart : null].filter(
+      const morning = morningSegmentOf(att)
+      const starts = [basic ? start : null, daytime ? daytimeStart : null, morning?.start ?? null].filter(
         (t): t is string => !!t
       )
       day.entries.push({
@@ -263,6 +270,7 @@ export function MonthlyAttendanceView({
         daytime,
         daytimeStart,
         daytimeEnd,
+        morning,
         sortKey: starts.sort()[0] ?? '99:99',
       })
     }
@@ -432,6 +440,16 @@ export function MonthlyAttendanceView({
                                 className: 'bg-purple-100 text-purple-700',
                                 start: entry.daytimeStart,
                                 end: entry.daytimeEnd,
+                              }]
+                            : []),
+                          // 朝の日中一時（放デイの前の分）。時刻の順に並ぶので、日中一時 → 放デイ → 日中一時 になる
+                          ...(entry.morning
+                            ? [{
+                                key: 'daytime-morning',
+                                label: '日',
+                                className: 'bg-purple-100 text-purple-700',
+                                start: entry.morning.start,
+                                end: entry.morning.end,
                               }]
                             : []),
                         ].sort((a, b) => (a.start ?? '99:99').localeCompare(b.start ?? '99:99'))

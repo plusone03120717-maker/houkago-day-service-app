@@ -36,6 +36,7 @@ import {
   type EasyState,
 } from './easy-attendance-panel'
 import { switchTimeFor, SWITCH_TIME_HOLIDAY } from '@/lib/daytime-switch'
+import { formatDaytimeSegments, hasMorningDaytime } from '@/lib/daytime-morning'
 import { AbsenceReasonInput } from './absence-reason-input'
 import {
   TransportDaytimePanel,
@@ -46,6 +47,7 @@ import {
   applyTransportDefaults,
   isSchedulePresetFields,
   buildTransportUpdate,
+  morningFieldsError,
   type TransportRow,
   type TransportFields,
   type ScheduleDefaults,
@@ -469,6 +471,9 @@ export function AttendanceBoard({
 
   const handleSaveTransport = async (a: Attendance) => {
     if (!canEdit) return
+    // 朝の日中一時の時刻・お迎えの欄が食い違ったまま保存しない（かんたん入力からの保存も同じ）
+    const morningErr = morningFieldsError(getFields(a))
+    if (morningErr) { alert(morningErr); return }
     setTransportSaving(a.id)
     // 更新後の行を受け取ってローカルへ反映する（ページ全体の再取得は不要）
     const { data, error } = await supabase
@@ -1024,6 +1029,12 @@ export function AttendanceBoard({
                           {sourceLabel && (
                             <span className={`ml-2 ${sourceLabel === 'いつもどおり' ? 'text-gray-400' : 'text-amber-600 font-medium'}`}>
                               予定の元：{sourceLabel}
+                            </span>
+                          )}
+                          {/* 日中一時を2回使う日（朝の日中一時・@/lib/daytime-morning）は、両方の時間を出す */}
+                          {hasMorningDaytime(att) && (
+                            <span className="ml-2 text-purple-600 font-medium" title="放デイの前と後の2回、日中一時を使う日">
+                              日中一時2回：{formatDaytimeSegments(att)}
                             </span>
                           )}
                         </div>

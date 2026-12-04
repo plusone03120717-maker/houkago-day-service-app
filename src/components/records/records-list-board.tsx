@@ -76,7 +76,12 @@ function transportSummary(f: TransportFields, nameOf: (id: string) => string | n
   return [
     leg('迎え', f.pickupDepartureTime, f.pickupDriverId),
     leg('送り', f.dropoffDepartureTime, f.dropoffDriverId),
-    f.daytimeSupport ? '日中一時あり' : null,
+    // 朝の日中一時（放デイの前の分）がある日は、2回使ったことと両方の時間を出す
+    f.daytimeSupport
+      ? f.basicService && f.daytimeMorningStartTime && f.daytimeMorningEndTime
+        ? `日中一時2回（${f.daytimeMorningStartTime}〜${f.daytimeMorningEndTime}・${f.daytimeSupportStartTime || '—'}〜${f.daytimeSupportEndTime || '—'}）`
+        : '日中一時あり'
+      : null,
     leg('迎え（日中一時）', f.daytimePickupDepartureTime, f.daytimePickupDriverId),
     leg('送り（日中一時）', f.daytimeDropoffDepartureTime, f.daytimeDropoffDriverId),
   ].filter((s): s is string => !!s)

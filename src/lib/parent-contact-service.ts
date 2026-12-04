@@ -12,6 +12,8 @@
  * サーバー・クライアントの両方から使うので、Supabase などの依存は持たせない。
  */
 
+import { morningSegmentError } from '@/lib/daytime-morning'
+
 export type ServiceAssignmentType = 'regular' | 'daytime_support' | 'both'
 
 export const SERVICE_ASSIGNMENT_TYPES: ServiceAssignmentType[] = [
@@ -43,6 +45,12 @@ export type ServiceAssignment = {
   daytimeStartTime: string | null
   daytimeEndTime: string | null
   /**
+   * 朝の日中一時（放デイの前にもう1回使う分・@/lib/daytime-morning）。
+   * 放デイ＋日中一時（'both'）で、日中一時が放デイのあとの日だけ。なければ null か省略
+   */
+  morningStartTime?: string | null
+  morningEndTime?: string | null
+  /**
    * 予定を入れる教室（ユニット）。承認画面で「英会話」か「放デイ」かを選んだときだけ入る。
    * 未指定なら、その日の予定・利用計画・所属から自動で決める（resolveUnitId）。
    * 英会話も請求上は放デイだが、承認画面で「放デイ」を押すと紛らわしいため分けて選ばせる
@@ -63,12 +71,16 @@ export type AssignmentSource = {
   assigned_service_end_time: string | null
   assigned_daytime_start_time: string | null
   assigned_daytime_end_time: string | null
+  /** 承認で決めた朝の日中一時（migration 194）。読んでいない画面では省略 */
+  assigned_daytime_morning_start_time?: string | null
+  assigned_daytime_morning_end_time?: string | null
 }
 
 /** select に足す列。PARENT_CONTACT_COLUMNS などから使う */
 export const SERVICE_ASSIGNMENT_COLUMNS =
   'assigned_service_start_time, assigned_service_end_time, ' +
-  'assigned_daytime_start_time, assigned_daytime_end_time'
+  'assigned_daytime_start_time, assigned_daytime_end_time, ' +
+  'assigned_daytime_morning_start_time, assigned_daytime_morning_end_time'
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
 
@@ -96,6 +108,8 @@ export function resolveAssignment(c: AssignmentSource): ServiceAssignment {
       serviceEndTime: toHhmm(c.assigned_service_end_time),
       daytimeStartTime: toHhmm(c.assigned_daytime_start_time),
       daytimeEndTime: toHhmm(c.assigned_daytime_end_time),
+      morningStartTime: toHhmm(c.assigned_daytime_morning_start_time),
+      morningEndTime: toHhmm(c.assigned_daytime_morning_end_time),
     }
   }
 
@@ -155,6 +169,8 @@ export function defaultAssignment(
       serviceEndTime: stored.serviceEndTime ?? wishEnd,
       daytimeStartTime: stored.daytimeStartTime ?? wishStart,
       daytimeEndTime: stored.daytimeEndTime,
+      morningStartTime: stored.morningStartTime ?? null,
+      morningEndTime: stored.morningEndTime ?? null,
     }
   }
   return stored
@@ -168,6 +184,9 @@ export type AttendanceAssignmentSource = {
   daytime_support: boolean
   daytime_support_start_time: string | null
   daytime_support_end_time: string | null
+  /** 朝の日中一時（migration 194）。読んでいない画面では省略 */
+  daytime_morning_start_time?: string | null
+  daytime_morning_end_time?: string | null
 }
 
 /**
@@ -190,6 +209,7 @@ export function attendanceToAssignment(
     att.daytime_support_end_time
   if (!hasAny) return null
 
+  const both = att.daytime_support && att.basic_service
   return {
     serviceType: att.daytime_support
       ? att.basic_service ? 'both' : 'daytime_support'
@@ -198,6 +218,8 @@ export function attendanceToAssignment(
     serviceEndTime: toHhmm(att.service_end_time),
     daytimeStartTime: toHhmm(att.daytime_support_start_time),
     daytimeEndTime: toHhmm(att.daytime_support_end_time),
+    morningStartTime: both ? toHhmm(att.daytime_morning_start_time) : null,
+    morningEndTime: both ? toHhmm(att.daytime_morning_end_time) : null,
   }
 }
 
@@ -234,6 +256,7 @@ export function fitRequestedTimes(
     return { ...a, serviceStartTime: start ?? a.serviceStartTime, serviceEndTime: end ?? a.serviceEndTime }
   }
   if (!a.serviceStartTime || !a.serviceEndTime || !a.daytimeStartTime || !a.daytimeEndTime) return a
+  if (hasMorning(a)) return fitMorningDay(a, start, end, daySwitch)
   const basicFirst = a.serviceStartTime <= a.daytimeStartTime
   const currentSwitch = basicFirst ? a.serviceEndTime : a.daytimeEndTime
   const newStart = start ?? (basicFirst ? a.serviceStartTime : a.daytimeStartTime)
@@ -257,6 +280,42 @@ export function fitRequestedTimes(
     : { ...a, serviceType: 'daytime_support', serviceStartTime: null, serviceEndTime: null, daytimeStartTime: newStart, daytimeEndTime: newEnd }
 }
 
+/** 割り振りに朝の日中一時が入っているか */
+export function hasMorning(a: ServiceAssignment): boolean {
+  return a.serviceType === 'both' && !!a.morningStartTime && !!a.morningEndTime
+}
+
+/**
+ * 朝の日中一時がある日（日中一時 → 放デイ → 日中一時）に、ご希望の時刻を当てはめる。
+ * 朝の開始と夕方の終わりだけを希望に替え、朝の終わり・放デイ・切りかえは残す。
+ * 希望の開始が朝の分の中に入らない（放デイの開始より後）ときは朝の分をやめて、
+ * 朝の分が無い日として当てはめ直す。
+ * 希望の終わりがあとの日中一時の開始より前（例：9:00〜15:00）なら、あとの日中一時をやめて、
+ * 朝の分を今までの日中一時の欄に移した「日中一時 → 放デイ」の日にする（朝の分を放デイに数えない）
+ */
+function fitMorningDay(
+  a: ServiceAssignment,
+  start: string | null,
+  end: string | null,
+  daySwitch?: string | null
+): ServiceAssignment {
+  const newStart = start ?? a.morningStartTime!
+  const newEnd = end ?? a.daytimeEndTime!
+  const withoutMorning: ServiceAssignment = { ...a, morningStartTime: null, morningEndTime: null }
+  if (newStart >= a.morningEndTime!) {
+    return fitRequestedTimes(withoutMorning, start, end, daySwitch)
+  }
+  if (newEnd <= a.daytimeStartTime!) {
+    const hdStart = a.serviceStartTime ?? a.morningEndTime!
+    if (newEnd > hdStart) {
+      return { ...withoutMorning, daytimeStartTime: newStart, daytimeEndTime: a.morningEndTime!, serviceStartTime: hdStart, serviceEndTime: newEnd }
+    }
+    // 希望が朝の分の中で終わる：その日は日中一時だけ
+    return { ...withoutMorning, serviceType: 'daytime_support', serviceStartTime: null, serviceEndTime: null, daytimeStartTime: newStart, daytimeEndTime: newEnd }
+  }
+  return { ...a, morningStartTime: newStart, daytimeEndTime: newEnd }
+}
+
 /**
  * 承認しようとしている割り振りが、保護者の希望の時間とずれているか。
  *
@@ -274,7 +333,8 @@ export function differsFromRequest(
   const start = toHhmm(requestedStart)
   const end = toHhmm(requestedEnd)
   if (!start && !end) return false
-  const starts = [a.serviceStartTime, a.daytimeStartTime].filter((t): t is string => !!t).sort()
+  const starts = [a.serviceStartTime, a.daytimeStartTime, hasMorning(a) ? a.morningStartTime : null]
+    .filter((t): t is string => !!t).sort()
   const ends = [a.serviceEndTime, a.daytimeEndTime].filter((t): t is string => !!t).sort()
   if (start) {
     const ok = starts[0] === start || (usesPickup && starts[0] === shiftStart(start))
@@ -307,6 +367,8 @@ export function isPremadeFromPlan(
   plan: PlannedTimes | null | undefined
 ): boolean {
   if (!att || !plan) return false
+  // 朝の日中一時はいつもの予定には無い。入っていればスタッフ（承認）が決めたもの
+  if (att.daytime_morning_start_time || att.daytime_morning_end_time) return false
   const same = (a: string | null | undefined, b: string | null | undefined) => toHhmm(a) === toHhmm(b)
   if (!!att.daytime_support !== !!plan.daytimeSupport) return false
   if (!same(att.service_start_time, plan.serviceStartTime)) return false
@@ -326,6 +388,9 @@ export function assignmentToColumns(a: ServiceAssignment) {
     assigned_service_end_time: a.serviceEndTime,
     assigned_daytime_start_time: a.daytimeStartTime,
     assigned_daytime_end_time: a.daytimeEndTime,
+    // 朝の日中一時は「両方」の日だけ。ほかの区分にしたら消す
+    assigned_daytime_morning_start_time: hasMorning(a) ? a.morningStartTime : null,
+    assigned_daytime_morning_end_time: hasMorning(a) ? a.morningEndTime : null,
   }
 }
 
@@ -335,7 +400,10 @@ export function validateAssignment(a: ServiceAssignment): string | null {
     return 'サービス区分が正しくありません'
   }
 
-  const times = [a.serviceStartTime, a.serviceEndTime, a.daytimeStartTime, a.daytimeEndTime]
+  const times = [
+    a.serviceStartTime, a.serviceEndTime, a.daytimeStartTime, a.daytimeEndTime,
+    a.morningStartTime ?? null, a.morningEndTime ?? null,
+  ]
   if (a.unitId != null && typeof a.unitId !== 'string') {
     return '教室の指定が正しくありません'
   }
@@ -365,6 +433,18 @@ export function validateAssignment(a: ServiceAssignment): string | null {
     }
   }
 
+  // 朝の日中一時（@/lib/daytime-morning）。片方だけ入っていても止める
+  if (a.morningStartTime || a.morningEndTime) {
+    if (a.serviceType !== 'both') return '朝の日中一時は「放デイ＋日中一時」の日にだけ入れられます'
+    if (a.daytimeStartTime! < a.serviceEndTime!) {
+      return '朝の日中一時は、あとの日中一時が放デイのあとにある日にだけ入れられます'
+    }
+    const morningError = morningSegmentError(
+      a.morningStartTime, a.morningEndTime, a.serviceStartTime, a.daytimeStartTime
+    )
+    if (morningError) return morningError
+  }
+
   return null
 }
 
@@ -374,6 +454,10 @@ export function describeAssignment(a: ServiceAssignment): string {
     s || e ? `${s ?? '—'}〜${e ?? '—'}` : '時間指定なし'
 
   if (a.serviceType === 'both') {
+    // 朝の日中一時がある日は、使う順（日中一時 → 放デイ → 日中一時）に並べる
+    if (hasMorning(a)) {
+      return `日中一時 ${range(a.morningStartTime!, a.morningEndTime!)} / 放デイ ${range(a.serviceStartTime, a.serviceEndTime)} / 日中一時 ${range(a.daytimeStartTime, a.daytimeEndTime)}`
+    }
     return `日中一時 ${range(a.daytimeStartTime, a.daytimeEndTime)} / 放デイ ${range(a.serviceStartTime, a.serviceEndTime)}`
   }
   if (a.serviceType === 'daytime_support') {

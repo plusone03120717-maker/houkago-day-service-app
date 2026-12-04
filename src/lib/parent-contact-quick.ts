@@ -101,6 +101,8 @@ type AssignmentFields = {
   assigned_service_end_time: string | null
   assigned_daytime_start_time: string | null
   assigned_daytime_end_time: string | null
+  assigned_daytime_morning_start_time?: string | null
+  assigned_daytime_morning_end_time?: string | null
 }
 
 // ---------------------------------------------------------------------------
@@ -110,6 +112,7 @@ type AssignmentFields = {
 export const QUICK_CONTACT_COLUMNS =
   'id, child_id, date, status, service_type, service_start_time, service_end_time, ' +
   'assigned_service_start_time, assigned_service_end_time, assigned_daytime_start_time, assigned_daytime_end_time, ' +
+  'assigned_daytime_morning_start_time, assigned_daytime_morning_end_time, ' +
   'transport_type, note, reported_at, approval_status, reviewed_at, reviewed_by, children (id, name)'
 
 export type QuickContactRow = QuickContact &
@@ -178,7 +181,7 @@ export async function loadQuickApprovals(
   const { data: attendanceRaw } = await supabase
     .from('daily_attendance')
     .select(
-      'child_id, unit_id, date, basic_service, service_start_time, service_end_time, daytime_support, daytime_support_start_time, daytime_support_end_time'
+      'child_id, unit_id, date, basic_service, service_start_time, service_end_time, daytime_support, daytime_support_start_time, daytime_support_end_time, daytime_morning_start_time, daytime_morning_end_time'
     )
     .in('child_id', childIds)
     .in('date', days)

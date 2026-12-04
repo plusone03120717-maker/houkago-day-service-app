@@ -47,6 +47,8 @@ const FIELD_LABELS: Record<string, string> = {
   daytime_support: '日中一時支援',
   daytime_support_start_time: '日中一時 開始',
   daytime_support_end_time: '日中一時 終了',
+  daytime_morning_start_time: '朝の日中一時 開始',
+  daytime_morning_end_time: '朝の日中一時 終了',
   pickup_departure_time: '迎え 出発',
   pickup_arrival_time: '迎え 到着',
   dropoff_departure_time: '送り 出発',

@@ -720,6 +720,8 @@ type AttendanceRow = {
   daytime_support: boolean | null
   daytime_support_start_time: string | null
   daytime_support_end_time: string | null
+  /** 朝の日中一時（@/lib/daytime-morning）。あればお迎えは日中一時の欄 */
+  daytime_morning_start_time: string | null
 }
 
 const ATTENDANCE_SELECT =
@@ -731,7 +733,7 @@ const ATTENDANCE_SELECT =
   'daytime_dropoff_departure_time, daytime_dropoff_arrival_time, ' +
   'daytime_dropoff_driver_member_id, daytime_dropoff_vehicle_id, ' +
   'service_start_time, service_end_time, ' +
-  'daytime_support, daytime_support_start_time, daytime_support_end_time'
+  'daytime_support, daytime_support_start_time, daytime_support_end_time, daytime_morning_start_time'
 
 /**
  * 送迎・日中一時パネルが「まだ何も入力されていない」と判定する状態か。

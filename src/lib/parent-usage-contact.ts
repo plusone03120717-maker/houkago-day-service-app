@@ -278,6 +278,8 @@ export async function saveUsageContactsForDates(
       assigned_service_end_time: null,
       assigned_daytime_start_time: null,
       assigned_daytime_end_time: null,
+      assigned_daytime_morning_start_time: null,
+      assigned_daytime_morning_end_time: null,
       note: e.note ?? null,
       reported_via: 'portal',
       reported_at: reportedAt,
@@ -577,6 +579,7 @@ export async function loadFacilitySchedule(
         'child_id, date, status, check_in_time, check_out_time, ' +
         'basic_service, service_start_time, service_end_time, ' +
         'daytime_support, daytime_support_start_time, daytime_support_end_time, ' +
+        'daytime_morning_start_time, daytime_morning_end_time, ' +
         'pickup_type, pickup_departure_time, units (name)'
       )
       .in('child_id', childIds)
@@ -672,6 +675,9 @@ export async function loadFacilitySchedule(
     daytime_support: boolean | null
     daytime_support_start_time: string | null
     daytime_support_end_time: string | null
+    /** 朝の日中一時（放デイの前にもう1回・@/lib/daytime-morning） */
+    daytime_morning_start_time: string | null
+    daytime_morning_end_time: string | null
     pickup_type: TransportType | null
     /** お迎えの出発＝学校などで子どもと出る時刻（@/lib/transport-timing） */
     pickup_departure_time: string | null
@@ -787,6 +793,10 @@ export async function loadFacilitySchedule(
         ? usageSpan([
             att.basic_service !== false ? [att.service_start_time, att.service_end_time] : null,
             att.daytime_support ? [att.daytime_support_start_time, att.daytime_support_end_time] : null,
+            // 朝の日中一時がある日は、その開始がその日の始まり
+            att.daytime_support && att.basic_service !== false
+              ? [att.daytime_morning_start_time, att.daytime_morning_end_time]
+              : null,
           ])
         : undefined
       const plannedSpan = planned

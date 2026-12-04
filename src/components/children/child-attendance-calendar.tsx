@@ -14,6 +14,7 @@ import { resolveAssignment, type ServiceAssignmentType } from '@/lib/parent-cont
 import { placeLabel, toPlaceValue, type TransportPlace, type LocationType } from '@/lib/transport-place'
 import { keepAssignment } from '@/components/transport/transport-daytime-panel'
 import { basicServiceFor } from '@/lib/attendance-safeguards'
+import { MORNING_CLEARED, morningSegmentError, morningSegmentOf } from '@/lib/daytime-morning'
 import { EXPLAIN_SOURCE_LABELS, type DayExplain, type ExplainSource } from '@/lib/day-explain'
 
 /** 「この日はなぜこうなっているか」の元の色（いつもの予定は目立たせない） */
@@ -52,6 +53,9 @@ export type AttendanceRecord = {
   daytime_pickup_vehicle_id: string | null
   daytime_dropoff_driver_member_id: string | null
   daytime_dropoff_vehicle_id: string | null
+  /** 朝の日中一時（放デイの前にもう1回・@/lib/daytime-morning）。この画面では見るだけ */
+  daytime_morning_start_time?: string | null
+  daytime_morning_end_time?: string | null
   units: { name: string } | null
 }
 
@@ -213,6 +217,8 @@ export function ChildAttendanceCalendar({ year, month, childId, attendances, par
   // 単一選択時のみ有効な派生値
   const selectedDate = selectedDates.size === 1 ? [...selectedDates][0] : null
   const selected = selectedDate ? (attendanceMap[selectedDate] ?? null) : null
+  // 朝の日中一時（放デイの前の分）。この画面では見せるだけ
+  const selectedMorning = selected ? morningSegmentOf({ ...selected, basic_service: true }) : null
   const isMultiSelect = selectedDates.size > 1
 
   // 日付選択が変わったら編集フィールドを初期化
@@ -306,6 +312,15 @@ export function ChildAttendanceCalendar({ year, month, childId, attendances, par
 
   const handleSave = async () => {
     if (!canEditAttendance || !selectedDate) return
+    // 朝の日中一時が残る日は、放デイの開始・あとの日中一時・お迎えの欄が朝の分と食い違わないか確かめる
+    if (selectedMorning && daytimeSupport && basicServiceFor({ daytimeSupport, serviceStart, serviceEnd })) {
+      const err =
+        morningSegmentError(selectedMorning.start, selectedMorning.end, serviceStart, daytimeSupportStart) ??
+        (pickupDeparture || pickupArrival
+          ? '朝の日中一時がある日のお迎えは、日中一時の欄に入れます。放課後デイのお迎えを空にしてください'
+          : null)
+      if (err) { setSaveError(err); return }
+    }
     setSaving(true)
 
     const timeFields = {
@@ -329,6 +344,8 @@ export function ChildAttendanceCalendar({ year, month, childId, attendances, par
       daytime_pickup_vehicle_id: daytimeSupport ? (daytimePickupVehicleId || null) : null,
       daytime_dropoff_driver_member_id: daytimeSupport ? (daytimeDropoffDriverId || null) : null,
       daytime_dropoff_vehicle_id: daytimeSupport ? (daytimeDropoffVehicleId || null) : null,
+      // 朝の日中一時はこの画面では変えない。放デイ＋日中一時の日でなくなったときだけ消す
+      ...(daytimeSupport && basicServiceFor({ daytimeSupport, serviceStart, serviceEnd }) ? {} : MORNING_CLEARED),
     }
 
     setSaveError(null)
@@ -372,6 +389,15 @@ export function ChildAttendanceCalendar({ year, month, childId, attendances, par
 
   const handleBulkSave = async () => {
     if (!canEditAttendance || selectedDates.size === 0) return
+    // 朝の日中一時がある日に同じ送迎を書くと、朝の分とお迎えの欄が食い違う。まとめての保存からは外してもらう
+    const morningDates = [...selectedDates]
+      .filter((d) => attendanceMap[d] && morningSegmentOf({ ...attendanceMap[d], basic_service: true }))
+      .sort()
+    if (morningDates.length > 0) {
+      const days = morningDates.map((d) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`).join('・')
+      setSaveError(`朝の日中一時がある日（${days}）は、まとめて保存できません。その日の選択を外すか、1日ずつ直してください`)
+      return
+    }
     setSaving(true)
     setSaveError(null)
 
@@ -396,6 +422,8 @@ export function ChildAttendanceCalendar({ year, month, childId, attendances, par
       daytime_pickup_vehicle_id: daytimeSupport ? (daytimePickupVehicleId || null) : null,
       daytime_dropoff_driver_member_id: daytimeSupport ? (daytimeDropoffDriverId || null) : null,
       daytime_dropoff_vehicle_id: daytimeSupport ? (daytimeDropoffVehicleId || null) : null,
+      // 朝の日中一時はこの画面では変えない。放デイ＋日中一時の日でなくなったときだけ消す
+      ...(daytimeSupport && basicServiceFor({ daytimeSupport, serviceStart, serviceEnd }) ? {} : MORNING_CLEARED),
     }
 
     for (const date of selectedDates) {
@@ -786,6 +814,13 @@ export function ChildAttendanceCalendar({ year, month, childId, attendances, par
             </label>
             {daytimeSupport && (
               <div className="space-y-2 pl-2 border-l-2 border-purple-100">
+                {/* 朝の日中一時（放デイの前の分）がある日は見せる。直すのは出席管理の「くわしく直す」から */}
+                {!isMultiSelect && selectedMorning && (
+                  <p className="rounded bg-purple-50 px-2 py-1 text-[10px] text-purple-700">
+                    朝の日中一時 {selectedMorning.start}〜{selectedMorning.end}
+                    もあります（下の時間は放デイのあとの分。朝の分は出席管理の「くわしく直す」で直します）
+                  </p>
+                )}
                 <div className="grid grid-cols-2 gap-2">
                   <TimeField label="提供開始時間" value={daytimeSupportStart} onChange={setDaytimeSupportStart} />
                   <TimeField label="提供終了時間" value={daytimeSupportEnd} onChange={setDaytimeSupportEnd} />
@@ -1083,6 +1118,13 @@ export function ChildAttendanceCalendar({ year, month, childId, attendances, par
             </label>
             {daytimeSupport && (
               <div className="space-y-2 pl-2 border-l-2 border-purple-100">
+                {/* 朝の日中一時（放デイの前の分）がある日は見せる。直すのは出席管理の「くわしく直す」から */}
+                {!isMultiSelect && selectedMorning && (
+                  <p className="rounded bg-purple-50 px-2 py-1 text-[10px] text-purple-700">
+                    朝の日中一時 {selectedMorning.start}〜{selectedMorning.end}
+                    もあります（下の時間は放デイのあとの分。朝の分は出席管理の「くわしく直す」で直します）
+                  </p>
+                )}
                 <div className="grid grid-cols-2 gap-2">
                   <TimeField label="提供開始時間" value={daytimeSupportStart} onChange={setDaytimeSupportStart} />
                   <TimeField label="提供終了時間" value={daytimeSupportEnd} onChange={setDaytimeSupportEnd} />

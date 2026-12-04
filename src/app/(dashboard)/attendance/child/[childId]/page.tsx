@@ -57,7 +57,7 @@ export default async function ChildAttendanceHistoryPage({
     supabase.from('children').select('id, name').eq('id', childId).single(),
     supabase
       .from('daily_attendance')
-      .select('id, date, status, check_in_time, check_out_time, service_start_time, service_end_time, daytime_support, daytime_support_start_time, daytime_support_end_time, units(name)')
+      .select('id, date, status, check_in_time, check_out_time, service_start_time, service_end_time, daytime_support, daytime_support_start_time, daytime_support_end_time, daytime_morning_start_time, daytime_morning_end_time, units(name)')
       .eq('child_id', childId)
       .gte('date', start)
       .lte('date', end)
@@ -91,6 +91,8 @@ export default async function ChildAttendanceHistoryPage({
     daytime_support: boolean
     daytime_support_start_time: string | null
     daytime_support_end_time: string | null
+    daytime_morning_start_time: string | null
+    daytime_morning_end_time: string | null
     units: { name: string } | null
   }
 
@@ -291,6 +293,8 @@ export default async function ChildAttendanceHistoryPage({
                           daytimeSupport={att.daytime_support}
                           daytimeSupportStartTime={att.daytime_support_start_time}
                           daytimeSupportEndTime={att.daytime_support_end_time}
+                          daytimeMorningStartTime={att.daytime_morning_start_time}
+                          daytimeMorningEndTime={att.daytime_morning_end_time}
                         />
                         </fieldset>
                       </div>

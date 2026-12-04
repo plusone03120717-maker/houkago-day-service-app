@@ -28,7 +28,7 @@ export default async function ParentContactsPage() {
   const { data: unconfirmedRaw } = await supabase
     .from('parent_attendance_contacts')
     .select(
-      'id, child_id, date, status, service_type, service_start_time, service_end_time, assigned_service_start_time, assigned_service_end_time, assigned_daytime_start_time, assigned_daytime_end_time, transport_type, pickup_location_type, pickup_address_id, dropoff_location_type, dropoff_address_id, note, reported_at, is_new, approval_status, applied_at, absent_handling, children (id, name)'
+      'id, child_id, date, status, service_type, service_start_time, service_end_time, assigned_service_start_time, assigned_service_end_time, assigned_daytime_start_time, assigned_daytime_end_time, assigned_daytime_morning_start_time, assigned_daytime_morning_end_time, transport_type, pickup_location_type, pickup_address_id, dropoff_location_type, dropoff_address_id, note, reported_at, is_new, approval_status, applied_at, absent_handling, children (id, name)'
     )
     .eq('is_new', true)
     .order('date', { ascending: true })
@@ -46,6 +46,8 @@ export default async function ParentContactsPage() {
     assigned_service_end_time: string | null
     assigned_daytime_start_time: string | null
     assigned_daytime_end_time: string | null
+    assigned_daytime_morning_start_time: string | null
+    assigned_daytime_morning_end_time: string | null
     transport_type: 'none' | 'pickup_only' | 'dropoff_only' | 'both'
     pickup_location_type: LocationType
     pickup_address_id: string | null
@@ -71,7 +73,7 @@ export default async function ParentContactsPage() {
     ? await supabase
         .from('daily_attendance')
         .select(
-          'child_id, unit_id, date, basic_service, service_start_time, service_end_time, daytime_support, daytime_support_start_time, daytime_support_end_time'
+          'child_id, unit_id, date, basic_service, service_start_time, service_end_time, daytime_support, daytime_support_start_time, daytime_support_end_time, daytime_morning_start_time, daytime_morning_end_time'
         )
         .in('child_id', childIds)
         .in('date', days)
