@@ -22,6 +22,7 @@ import {
   timeToMinutes,
   type ComputedDay,
 } from '@/lib/billing/day-computation'
+import { daytimeAddError, defaultDaytimeEnd, movedTransportTimes, transportToMove } from '@/lib/billing/daytime-add'
 
 // ─────────────────────────────────────────────────────────────
 // Types
@@ -174,6 +175,18 @@ export function BillingChildMonthlyView({
   /** ユニットのサービス種別。児童発達支援は提供形態（平日／休日）がなく、延長の基準も5時間 */
   const [unitServiceType, setUnitServiceType] = useState<string | null>(null)
   const [saving, setSaving] = useState<string | null>(null)
+  // 日中一時を足す小窓（どの日か・入力中の時刻・送迎を日中一時へ移すか）
+  const [addingDaytime, setAddingDaytime] = useState<{
+    date: string
+    hdStart: string
+    hdEnd: string
+    start: string
+    end: string
+    moveTransport: boolean
+    hasPickup: boolean
+    hasDropoff: boolean
+    error: string | null
+  } | null>(null)
   const [deleting, setDeleting] = useState<string | null>(null)
   const [confirmDate, setConfirmDate] = useState<string | null>(null)
 
@@ -596,13 +609,78 @@ export function BillingChildMonthlyView({
   }
 
   // ── Toggle daytime support in daily_attendance ─────────────
+  // 外すだけに使う。足すときは時刻と送迎もそろえる openAddDaytime から
+  // 外すときは「追加」の取り消しになるように、日中一時の送迎を放デイの欄へ戻す
   const toggleDaytimeSupport = async (dateStr: string) => {
     const att = attendances.find((a) => a.date === dateStr)
-    if (!att) return
-    const newValue = !att.daytime_support
-    await supabase.from('daily_attendance').update({ daytime_support: newValue }).eq('id', att.id)
-    setAttendances((prev) => prev.map((a) => a.id === att.id ? { ...a, daytime_support: newValue } : a))
+    if (!att || !att.daytime_support) return
+    if (!window.confirm(
+      `${parseInt(dateStr.slice(8))}日の日中一時を外しますか？\n` +
+      '日中一時の利用と時刻を消し、日中一時の送迎（往・復）は放課後デイの送迎に戻します。'
+    )) return
+    setSaving(`daytime-${dateStr}`)
+    const fail = (msg: string) => {
+      setSaving(null)
+      alert(`日中一時を外せませんでした（${msg}）`)
+    }
+    const { data: full, error: readError } = await supabase
+      .from('daily_attendance')
+      .select(
+        'pickup_arrival_time, dropoff_arrival_time, ' +
+        'daytime_pickup_arrival_time, daytime_pickup_driver_member_id, daytime_pickup_vehicle_id, ' +
+        'daytime_dropoff_arrival_time, daytime_dropoff_driver_member_id, daytime_dropoff_vehicle_id'
+      )
+      .eq('id', att.id)
+      .single()
+    if (readError || !full) return fail(readError?.message ?? '記録がありません')
+    const row = full as unknown as Record<string, string | null>
+    const on = (v: string | null | undefined) => !!v && v > '00:00:00'
+    const hdStart = att.service_start_time?.slice(0, 5) ?? ''
+    const hdEnd = att.service_end_time?.slice(0, 5) ?? ''
+    const update: Record<string, string | boolean | null> = {
+      daytime_support: false,
+      daytime_support_start_time: null,
+      daytime_support_end_time: null,
+    }
+    for (const direction of ['pickup', 'dropoff'] as const) {
+      // 日中一時の欄にあって放デイの欄が空なら戻す。時刻は放デイの開始・終了に合わせる（追加のときと同じ決め方）
+      if (on(row[`daytime_${direction}_arrival_time`]) && !on(row[`${direction}_arrival_time`]) && hdStart && hdEnd) {
+        const times = movedTransportTimes(direction, hdStart, hdEnd)
+        update[`${direction}_departure_time`] = times.departure
+        update[`${direction}_arrival_time`] = times.arrival
+        update[`${direction}_driver_member_id`] = row[`daytime_${direction}_driver_member_id`] ?? null
+        update[`${direction}_vehicle_id`] = row[`daytime_${direction}_vehicle_id`] ?? null
+      }
+      for (const col of ['departure_time', 'arrival_time', 'driver_member_id', 'vehicle_id']) {
+        update[`daytime_${direction}_${col}`] = null
+      }
+    }
+    // 日中一時の項目に手で付けた印が残っていると、外しても請求に入ったままになる
+    const recError = await deleteManualRecordsFor(dateStr, ['daytime_support', 'daytime_pickup', 'daytime_dropoff'])
+    if (recError) return fail(recError)
+    const { data, error } = await supabase
+      .from('daily_attendance')
+      .update(update)
+      .eq('id', att.id)
+      .select(ATTENDANCE_COLUMNS)
+      .single()
+    if (error || !data) return fail(error?.message ?? '記録がありません')
+    setAttendances((prev) => prev.map((a) => a.id === att.id ? (data as unknown as typeof a) : a))
+    setSaving(null)
     scheduleRecalc()
+  }
+
+  /** その日の、指定した項目に手で付けた印（billing_daily_records）を消す。失敗したら理由を返す */
+  const deleteManualRecordsFor = async (dateStr: string, triggers: ServiceItem['trigger_field'][]): Promise<string | null> => {
+    const ids = serviceItems
+      .filter((i) => triggers.includes(i.trigger_field))
+      .map((i) => getManualRecord(i.id, dateStr)?.id)
+      .filter((id): id is string => !!id)
+    if (ids.length === 0) return null
+    const { error } = await supabase.from('billing_daily_records').delete().in('id', ids)
+    if (error) return `手で付けた印を消せませんでした（${error.message}）`
+    setManualRecords((prev) => prev.filter((r) => !ids.includes(r.id)))
+    return null
   }
 
   // ── Toggle daytime transport in daily_attendance ───────────
@@ -614,6 +692,98 @@ export function BillingChildMonthlyView({
     const newValue = (current != null && current > '00:00:00') ? null : '09:00:00'
     await supabase.from('daily_attendance').update({ [field]: newValue }).eq('id', att.id)
     setAttendances((prev) => prev.map((a) => a.id === att.id ? { ...a, [field]: newValue } : a))
+    scheduleRecalc()
+  }
+
+  // ── 日中一時を足す（2026-12-04 スタッフの要望） ──────────────
+  // 以前は「算定」の欄を押すと利用ありになるだけで、時刻が空のまま（料金が出ない）、
+  // 送迎も放デイの欄に残っていた。開始・終了を入れてもらい、送迎も日中一時の欄へ移す
+  const openAddDaytime = (dateStr: string, hdStart: string, hdEnd: string, d: ComputedDay) => {
+    setAddingDaytime({
+      date: dateStr,
+      hdStart,
+      hdEnd,
+      start: hdEnd,
+      end: defaultDaytimeEnd(hdEnd, d.transportDropoff ? attendances.find((a) => a.date === dateStr)?.dropoff_arrival_time : null),
+      moveTransport: true,
+      hasPickup: d.transportPickup,
+      hasDropoff: d.transportDropoff,
+      error: null,
+    })
+  }
+
+  const saveAddDaytime = async () => {
+    if (!addingDaytime) return
+    const { date: dateStr, hdStart, hdEnd, start, end, moveTransport } = addingDaytime
+    const att = attendances.find((a) => a.date === dateStr)
+    if (!att) return
+    const problem = daytimeAddError(start, end, hdStart, hdEnd)
+    if (problem) {
+      setAddingDaytime({ ...addingDaytime, error: problem })
+      return
+    }
+    const direction = transportToMove(start, hdEnd)
+    const other = direction === 'dropoff' ? 'pickup' : 'dropoff'
+    const hasTransport = direction === 'dropoff' ? addingDaytime.hasDropoff : addingDaytime.hasPickup
+    const update: Record<string, string | boolean | null> = {
+      daytime_support: true,
+      daytime_support_start_time: start,
+      daytime_support_end_time: end,
+    }
+    // 日中一時を使っていなかった日の日中一時の送迎の欄は、前の入力の名残り。残すと放デイの送迎と二重に数える
+    for (const col of ['departure_time', 'arrival_time', 'driver_member_id', 'vehicle_id']) {
+      update[`daytime_${other}_${col}`] = null
+      update[`daytime_${direction}_${col}`] = null
+    }
+    setSaving(`daytime-${dateStr}`)
+    // 手で付けた印を先に消す（日中一時の項目に「なし」の印が残っていると、追加しても請求に入らない。
+    // 移す放デイの送迎に印が残っていると、放デイの送迎加算も付いたままになる）。消せなければ何も書かない
+    const recError = await deleteManualRecordsFor(dateStr, [
+      'daytime_support', 'daytime_pickup', 'daytime_dropoff',
+      ...(moveTransport && hasTransport ? [direction === 'dropoff' ? 'transport_dropoff' as const : 'transport_pickup' as const] : []),
+    ])
+    if (recError) {
+      setSaving(null)
+      setAddingDaytime({ ...addingDaytime, error: recError })
+      return
+    }
+    if (moveTransport && hasTransport) {
+      // 放デイの欄の送迎を日中一時の欄へ移す。ドライバー・車はそのまま、時刻は日中一時に合わせる
+      const { data: full, error: readError } = await supabase
+        .from('daily_attendance')
+        .select(`${direction}_driver_member_id, ${direction}_vehicle_id`)
+        .eq('id', att.id)
+        .single()
+      if (readError || !full) {
+        setSaving(null)
+        setAddingDaytime({ ...addingDaytime, error: `送迎を読めませんでした（${readError?.message ?? '記録がありません'}）` })
+        return
+      }
+      const row = full as unknown as Record<string, string | null>
+      const times = movedTransportTimes(direction, start, end)
+      update[`daytime_${direction}_departure_time`] = times.departure
+      update[`daytime_${direction}_arrival_time`] = times.arrival
+      for (const col of ['driver_member_id', 'vehicle_id']) {
+        update[`daytime_${direction}_${col}`] = row[`${direction}_${col}`] ?? null
+      }
+      for (const col of ['departure_time', 'arrival_time', 'driver_member_id', 'vehicle_id']) {
+        update[`${direction}_${col}`] = null
+      }
+    }
+    const { data, error } = await supabase
+      .from('daily_attendance')
+      .update(update)
+      .eq('id', att.id)
+      .select(ATTENDANCE_COLUMNS)
+      .single()
+    if (error || !data) {
+      setSaving(null)
+      setAddingDaytime({ ...addingDaytime, error: `保存できませんでした（${error?.message ?? '記録がありません'}）` })
+      return
+    }
+    setAttendances((prev) => prev.map((a) => a.id === att.id ? (data as unknown as typeof a) : a))
+    setSaving(null)
+    setAddingDaytime(null)
     scheduleRecalc()
   }
 
@@ -822,8 +992,82 @@ export function BillingChildMonthlyView({
   // ─────────────────────────────────────────────────────────────
   // Render
   // ─────────────────────────────────────────────────────────────
+  // 日中一時を足す小窓
+  const addDaytimeDialog = addingDaytime && (() => {
+    const a = addingDaytime
+    const direction = a.start ? transportToMove(a.start, a.hdEnd) : 'dropoff'
+    const hasTransport = direction === 'dropoff' ? a.hasDropoff : a.hasPickup
+    const busy = saving === `daytime-${a.date}`
+    const dow = DAY_LABELS[new Date(a.date + 'T00:00:00').getDay()]
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={() => { if (!busy) setAddingDaytime(null) }}>
+        <div className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl space-y-4" onClick={(e) => e.stopPropagation()}>
+          <div>
+            <p className="text-base font-bold text-gray-900">{parseInt(a.date.slice(8))}日（{dow}）に日中一時を追加</p>
+            {a.hdStart && a.hdEnd && (
+              <p className="text-xs text-gray-500 mt-1">放課後デイ {a.hdStart}〜{a.hdEnd}</p>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <label className="text-xs font-medium text-purple-700 space-y-1">
+              <span>日中一時の開始</span>
+              <input
+                type="time"
+                value={a.start}
+                onChange={(e) => setAddingDaytime({ ...a, start: e.target.value, error: null })}
+                className="w-full border border-purple-200 rounded-lg px-2 py-1.5 text-sm text-gray-900"
+              />
+            </label>
+            <label className="text-xs font-medium text-purple-700 space-y-1">
+              <span>日中一時の終了</span>
+              <input
+                type="time"
+                value={a.end}
+                autoFocus
+                onChange={(e) => setAddingDaytime({ ...a, end: e.target.value, error: null })}
+                className="w-full border border-purple-200 rounded-lg px-2 py-1.5 text-sm text-gray-900"
+              />
+            </label>
+          </div>
+          {hasTransport && (
+            <label className="flex items-start gap-2 text-xs text-gray-700">
+              <input
+                type="checkbox"
+                checked={a.moveTransport}
+                onChange={(e) => setAddingDaytime({ ...a, moveTransport: e.target.checked })}
+                className="mt-0.5"
+              />
+              <span>
+                {direction === 'dropoff' ? '帰り' : 'お迎え'}の送迎を、放課後デイから日中一時の「{direction === 'dropoff' ? '復' : '往'}」に移す
+                <span className="block text-gray-400">
+                  {direction === 'dropoff'
+                    ? `帰りの出発は日中一時の終了（${a.end || '—'}）になります`
+                    : `お迎えの到着は日中一時の開始（${a.start || '—'}）になります`}
+                </span>
+              </span>
+            </label>
+          )}
+          {a.error && (
+            <p className="flex items-start gap-1.5 text-xs text-red-700 bg-red-50 rounded-lg px-2.5 py-1.5">
+              <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+              {a.error}
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" size="sm" onClick={() => setAddingDaytime(null)} disabled={busy}>やめる</Button>
+            <Button size="sm" onClick={saveAddDaytime} disabled={busy}>
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+              追加する
+            </Button>
+          </div>
+        </div>
+      </div>
+    )
+  })()
+
   return (
     <div className="space-y-5">
+      {addDaytimeDialog}
       {/* 月選択 */}
       {!readOnly && <div className="flex items-center gap-3">
         <button onClick={() => goToMonth(-1)} className="p-2 rounded-lg border border-gray-200 hover:bg-gray-50">
@@ -1249,18 +1493,37 @@ export function BillingChildMonthlyView({
                                 <span className="text-gray-300 text-xs">—</span>
                               )}
                             </td>
-                            {/* 日中一時 利用有無 */}
-                            <td
-                              className="border border-gray-200 px-1 py-2 text-center bg-purple-50/30 cursor-pointer hover:bg-purple-100/50"
-                              onClick={() => toggleDaytimeSupport(dateStr)}
-                              title="クリックで日中一時支援の利用有無を切替"
-                            >
-                              {d.daytimeSupport ? (
-                                <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-purple-500 text-white text-[10px] font-bold">✓</span>
-                              ) : (
-                                <span className="text-gray-300 text-xs">—</span>
-                              )}
-                            </td>
+                            {/* 日中一時 利用有無（ない日は「＋追加」で時刻と送迎ごと足す） */}
+                            {d.daytimeSupport ? (
+                              <td
+                                className="border border-gray-200 px-1 py-2 text-center bg-purple-50/30 cursor-pointer hover:bg-purple-100/50"
+                                onClick={() => { if (!readOnly && saving !== `daytime-${dateStr}`) toggleDaytimeSupport(dateStr) }}
+                                title={readOnly ? undefined : 'クリックで日中一時を外す'}
+                              >
+                                {saving === `daytime-${dateStr}` ? (
+                                  <Loader2 className="h-3 w-3 animate-spin text-gray-400 mx-auto" />
+                                ) : (
+                                  <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-purple-500 text-white text-[10px] font-bold">✓</span>
+                                )}
+                              </td>
+                            ) : (
+                              <td className="border border-gray-200 px-1 py-2 text-center bg-purple-50/30">
+                                {readOnly ? (
+                                  <span className="text-gray-300 text-xs">—</span>
+                                ) : saving === `daytime-${dateStr}` ? (
+                                  <Loader2 className="h-3 w-3 animate-spin text-gray-400 mx-auto" />
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => openAddDaytime(dateStr, startTimeVal, endTimeVal, d)}
+                                    title="この日に日中一時の利用を足します（開始・終了を入れます）"
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-purple-300 text-purple-700 bg-white text-[10px] font-medium hover:bg-purple-50 whitespace-nowrap"
+                                  >
+                                    <Plus className="h-3 w-3" />追加
+                                  </button>
+                                )}
+                              </td>
+                            )}
                             {/* 日中一時 送迎往（基本送迎とは独立） */}
                             <td
                               className={`border border-gray-200 px-1 py-1 text-center bg-purple-50/30 ${d.daytimeSupport ? 'cursor-pointer hover:bg-purple-100/50' : ''}`}
