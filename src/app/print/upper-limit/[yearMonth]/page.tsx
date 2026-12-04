@@ -11,6 +11,7 @@ import { resolveBillingScope } from '@/lib/kokuhoren/scope'
 import { FaxSendButton } from '@/components/fax/fax-send-button'
 import { loadFaxSendContext } from '@/lib/fax/context'
 import { findPartnerOffice } from '@/lib/fax/partner-offices'
+import { resultFaxTargets } from '@/lib/fax/result-targets'
 
 export const dynamic = 'force-dynamic'
 
@@ -56,19 +57,20 @@ export default async function UpperLimitPrintPage({
     : allChildren
 
   // 結果票は児童ごとに、その児童が使っている他の事業所それぞれへ送る。
-  // 別の児童の結果票を一緒に送らないよう、児童を1人に絞ったときだけ送れる
-  const faxChild = children.length === 1 && children[0].childId ? children[0] : null
-  const fax = faxChild ? await loadFaxSendContext(supabase, yearMonth, 'result') : null
-  const faxTargets = faxChild && fax
-    ? faxChild.offices
-        .filter((o) => o.officeNumber !== scope.facilityNumber)
-        .map((o) => ({ line: o, office: findPartnerOffice(fax.offices, { officeNumber: o.officeNumber, name: o.officeName }) }))
+  // 表示中の児童が全員使っている事業所にだけ送れる（2026-12-04 スタッフの要望で、同じ事業所なら複数人まとめて送れるように）。
+  // 1人でも使っていない事業所には、ほかの児童の結果票が届いてしまうので送らない
+  const faxChildren = children.length > 0 && children.every((c) => c.childId) ? children : []
+  const { common: commonOfficeLines, partialNames: partialOfficeNames } =
+    resultFaxTargets(faxChildren, scope.facilityNumber)
+  const fax = commonOfficeLines.length > 0 ? await loadFaxSendContext(supabase, yearMonth, 'result') : null
+  const faxTargets = fax
+    ? commonOfficeLines.map((o) => ({ line: o, office: findPartnerOffice(fax.offices, { officeNumber: o.officeNumber, name: o.officeName }) }))
     : []
-  const faxBody = faxChild
+  const faxBody = faxTargets.length > 0
     ? [
         'お世話になります。',
         '',
-        `${faxChild.childName}さまの${parseInt(month)}月分の利用者負担上限額管理結果票をお送りします。`,
+        `${faxChildren.map((c) => `${c.childName}さま`).join('、')}の${parseInt(month)}月分の利用者負担上限額管理結果票をお送りします。`,
         '',
         'お忙しいところ恐縮ですがご確認いただければと思います。',
         '以上となります。',
@@ -110,17 +112,18 @@ export default async function UpperLimitPrintPage({
             <PrintButton />
           </div>
         </div>
-        {faxChild && fax && faxTargets.length > 0 && (
+        {fax && faxTargets.length > 0 && (
           <div className="flex flex-wrap justify-end gap-2">
             {faxTargets.map(({ line, office }) => (
               <FaxSendButton
-                key={line.lineNo}
+                // 絞りこみを変えたら送信フォームを作り直す（前の送り先・本文が残って、別の児童の結果票を送らないように）
+                key={`${faxChildren.map((c) => c.childId).join(',')}|${line.officeNumber || line.officeName}`}
                 label={`${line.officeName || line.officeNumber}へ jFax で送る`}
                 pageSelector=".upper-limit-page"
                 fileName={`利用者負担上限額管理結果票_${yearMonth}.pdf`}
                 yearMonth={yearMonth}
                 kind="result"
-                childIds={[faxChild.childId!]}
+                childIds={faxChildren.map((c) => c.childId!)}
                 offices={fax.offices}
                 defaultOfficeId={office?.id ?? null}
                 targetLabel={line.officeName}
@@ -132,9 +135,14 @@ export default async function UpperLimitPrintPage({
             ))}
           </div>
         )}
-        {children.length > 1 && (
+        {children.length > 1 && faxTargets.length > 0 && (
           <p className="text-xs text-gray-500 text-right">
-            jFax で送るときは、児童を1人に絞ってください（結果票は児童ごとに、その児童が使っている事業所へ送ります）
+            表示中の{children.length}名の結果票をまとめて送ります（{children.length}名とも使っている事業所だけに送れます）
+          </p>
+        )}
+        {children.length > 1 && partialOfficeNames.length > 0 && (
+          <p className="text-xs text-gray-500 text-right">
+            {partialOfficeNames.join('・')}へ送るときは、その事業所を使っている児童だけに絞ってください（ほかの児童の結果票が届かないように）
           </p>
         )}
         <PrintChildFilter options={childOptions} selectedIds={selectedIds} />
@@ -156,7 +164,7 @@ export default async function UpperLimitPrintPage({
       <div className="max-w-4xl mx-auto space-y-8 print:space-y-0">
         {children.map((child) => (
           <div
-            key={child.certificateNumber}
+            key={child.childId ?? child.certificateNumber}
             className="upper-limit-page bg-white border border-gray-200 rounded-lg p-6 print:border-0 print:p-0 print:rounded-none"
           >
             <UpperLimitDocument data={{ yearMonth, child, facility }} />
