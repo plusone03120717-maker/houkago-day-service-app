@@ -40,3 +40,17 @@ export function sortStoredBreakdown<T extends { code: string | null; name?: stri
     (l) => (!!serviceCode && l.code === serviceCode) || l.name.includes('基本報酬'),
   ) as unknown as T[]
 }
+
+/**
+ * 国保連取込用 CSV の明細情報レコード（K122-03）と明細書の印刷に出す行。
+ * 並びは sortStoredBreakdown と同じ。コードのない行（設定もれ）と 0 単位の行だけ外す。
+ * 減算の行（単位数がマイナス）は外さない。外すと明細情報レコードの合計が
+ * 集計情報レコードの給付単位数と合わなくなり、返戻のおそれがある（2026-12-04 修正）。
+ */
+export function statementLines<T extends { code: string | null; name?: string; units: number }>(
+  lines: T[],
+  serviceCode: string | null | undefined,
+): Array<T & { code: string }> {
+  return sortStoredBreakdown(lines, serviceCode)
+    .filter((l): l is T & { code: string } => l.code != null && l.units !== 0)
+}

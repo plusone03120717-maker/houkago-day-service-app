@@ -4,7 +4,7 @@
  *   npm run verify:breakdown-order
  */
 import assert from 'node:assert/strict'
-import { sortBreakdownForStatement, sortStoredBreakdown } from '../src/lib/billing/breakdown-order'
+import { sortBreakdownForStatement, sortStoredBreakdown, statementLines } from '../src/lib/billing/breakdown-order'
 
 let passed = 0
 function check(name: string, fn: () => void) {
@@ -65,6 +65,17 @@ check('保存済みの明細で、名前のない行や代表コードがない�
   const stored = [{ code: '636240', unitCount: 54, count: 1, units: 54 }, { code: '63H574', unitCount: 574, count: 1, units: 574 }]
   assert.deepEqual(sortStoredBreakdown(stored, '63H574').map((l) => l.code), ['63H574', '636240'])
   assert.deepEqual(sortStoredBreakdown(stored, null).map((l) => l.code), ['636240', '63H574'])
+})
+
+check('CSV・明細書に出す行：減算（マイナス）は残し、コードなし・0単位だけ外す', () => {
+  const lines = [
+    line('638111', '身体拘束廃止未実施減算', -59),
+    line('63H592', '放デイ基本報酬（平日・算定2）', 6090),
+    line(null, '設定もれの加算', 100),
+    line('636240', '送迎加算（迎え）', 0),
+  ]
+  const out = statementLines(lines, '63H592')
+  assert.deepEqual(out.map((l) => [l.code, l.units]), [['63H592', 6090], ['638111', -59]])
 })
 
 console.log(`\n${passed} 件すべて合格`)
