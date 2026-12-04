@@ -21,6 +21,7 @@ import {
 import { isDefaultParticipationChild, participatedNamesByAttendance, type ActivityParticipationRow } from './default-activities'
 import { loadUpperLimitBillingInfo, UPPER_LIMIT_ADDITION } from '@/lib/kokuhoren/upper-limit-targets'
 import { unitsByRate } from './units'
+import { sortBreakdownForStatement } from './breakdown-order'
 
 type SupabaseLike = Awaited<ReturnType<typeof createClient>>
 
@@ -602,13 +603,19 @@ export async function aggregateUnitMonth(
       }
     }
 
-    const breakdown = Array.from(lines.values()).sort((a, b) => b.units - a.units)
+    // 基本報酬を先頭に、あとはサービスコードの順（@/lib/billing/breakdown-order）
+    const basicNames = serviceItems.filter((i) => i.trigger_field === 'basic').map((i) => i.name)
+    const breakdown = sortBreakdownForStatement(
+      Array.from(lines.values()),
+      (l) => basicNames.some((n) => l.name.startsWith(n)),
+    )
     const totalUnits = breakdown.reduce((s, l) => s + l.units, 0)
 
     // 基本報酬の代表コード（明細書の日数情報・集計情報レコードで使うサービス種類の判定に使う）
-    const basicNames = serviceItems.filter((i) => i.trigger_field === 'basic').map((i) => i.name)
-    const basicLine = breakdown.find((l) => basicNames.some((n) => l.name.startsWith(n)))
-    const serviceCode = basicLine?.code ?? breakdown[0]?.code ?? null
+    // 並びをコード順にしても、代表は今までどおり単位数が最大の行から選ぶ（算定1と算定2がある子で代表が変わらないように）
+    const byUnits = [...breakdown].sort((a, b) => b.units - a.units)
+    const basicLine = byUnits.find((l) => basicNames.some((n) => l.name.startsWith(n)))
+    const serviceCode = basicLine?.code ?? byUnits[0]?.code ?? null
 
     const cert = certByChild.get(childId) ?? null
     const copayLimit = cert?.copay_limit ?? 0

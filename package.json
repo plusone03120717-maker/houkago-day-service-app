@@ -25,7 +25,8 @@
     "verify:easy-switch": "tsx scripts/verify-easy-switch.ts",
     "verify:planned-transport-time": "tsx scripts/verify-planned-transport-time.ts",
     "verify:contact-quick": "tsx scripts/verify-contact-quick.ts",
-    "verify:daytime-add": "tsx scripts/verify-daytime-add.ts"
+    "verify:daytime-add": "tsx scripts/verify-daytime-add.ts",
+    "verify:breakdown-order": "tsx scripts/verify-breakdown-order.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",

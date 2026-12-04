@@ -3,6 +3,7 @@
 import { useState, useTransition } from 'react'
 import { Pencil, Check, X, AlertCircle } from 'lucide-react'
 import { updateBillingDetail } from '@/app/actions/billing'
+import { sortStoredBreakdown } from '@/lib/billing/breakdown-order'
 
 export type BreakdownLine = {
   code: string | null
@@ -146,7 +147,7 @@ export function BillingDetailRow({ detail, onUpdated }: { detail: Detail; onUpda
           {/* 再集計で作られたサービスコード別内訳。CSVの明細情報レコードにそのまま出力される */}
           {detail.service_breakdown.length > 0 && (
             <ul className="mt-1 space-y-0.5">
-              {detail.service_breakdown.map((l, i) => (
+              {sortStoredBreakdown(detail.service_breakdown, detail.service_code).map((l, i) => (
                 <li key={i} className="text-xs text-gray-400 font-normal">
                   {l.name}
                   <span className="ml-1 font-mono">{l.code ?? 'コード未設定'}</span>
