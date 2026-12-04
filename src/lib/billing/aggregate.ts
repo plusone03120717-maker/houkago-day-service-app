@@ -22,6 +22,7 @@ import { isDefaultParticipationChild, participatedNamesByAttendance, type Activi
 import { loadUpperLimitBillingInfo, UPPER_LIMIT_ADDITION } from '@/lib/kokuhoren/upper-limit-targets'
 import { unitsByRate } from './units'
 import { sortBreakdownForStatement } from './breakdown-order'
+import { ABSENT_ADDITION_MONTHLY_LIMIT } from './absent-limit'
 
 type SupabaseLike = Awaited<ReturnType<typeof createClient>>
 
@@ -407,6 +408,8 @@ export async function aggregateUnitMonth(
     const missingAdditionValues = new Set<string>()
     const dayRecords: ServiceDayRecord[] = []
     let totalDays = 0
+    // 欠席時対応加算は月4回まで（./absent-limit）。日付の順に数え、5回目以降は付けない
+    const absentAdditionDates = new Set<string>()
     // 事業所加算・減算の計算に使う、基本報酬を算定できた日数と単位数
     let billableDays = 0
     let basicUnits = 0
@@ -463,6 +466,11 @@ export async function aggregateUnitMonth(
 
         const manual = dailyRecords.find((r) => r.date === date && r.service_item_id === item.id)
         if (!isItemChecked(item, day, manual)) continue
+        if (item.trigger_field === 'absent') {
+          // 1日1回まで（欠席加算の項目が重複していても二重に数えない）・月4回まで
+          if (absentAdditionDates.has(date) || absentAdditionDates.size >= ABSENT_ADDITION_MONTHLY_LIMIT) continue
+          absentAdditionDates.add(date)
+        }
 
         if (item.trigger_field === 'basic') checked.basic = true
         else if (item.trigger_field === 'absent') checked.absent = true

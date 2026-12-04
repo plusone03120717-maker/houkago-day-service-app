@@ -23,6 +23,7 @@ import {
   type ComputedDay,
 } from '@/lib/billing/day-computation'
 import { daytimeAddError, defaultDaytimeEnd, movedTransportTimes, transportToMove } from '@/lib/billing/daytime-add'
+import { splitAbsentAdditionDates, ABSENT_ADDITION_MONTHLY_LIMIT } from '@/lib/billing/absent-limit'
 
 // ─────────────────────────────────────────────────────────────
 // Types
@@ -967,19 +968,37 @@ export function BillingChildMonthlyView({
     return d.isAttended || d.isAbsent || getCheckedManualItems(dateStr).length > 0
   })
 
+  // 欠席時対応加算は月4回まで（@/lib/billing/absent-limit）。5回目以降の日は請求に入らない。
+  // 請求の集計（aggregate.ts）と同じ日を数える：出席・欠席の記録がある日だけ、保険外の項目は数えない
+  const absentSplit = absentItem && absentItem.category !== '保険外'
+    ? splitAbsentAdditionDates(days.filter((dateStr) => {
+        const dd = dayDataMap.get(dateStr)!
+        return (dd.isAttended || dd.isAbsent) && isItemChecked(absentItem, dateStr, dd)
+      }))
+    : { billable: [] as string[], over: [] as string[] }
+  const absentOverDates = new Set(absentSplit.over)
+
   // 欠席時加算セル（出席・欠席・加算のみ の全行で共通）
   const renderAbsentAdditionCell = (dateStr: string, d: DayComputed) => {
     if (!absentItem) return null
     const checked = isItemChecked(absentItem, dateStr, d)
+    const isOver = checked && absentItem.category !== '保険外' && absentOverDates.has(dateStr)
     const isSavingAbsent = saving === `${absentItem.id}-${dateStr}`
     return (
       <td
         className="border border-gray-200 px-1 py-1 text-center bg-yellow-50/40 cursor-pointer hover:bg-yellow-100/60"
         onClick={() => toggleItem(absentItem, dateStr, !checked)}
-        title="クリックで欠席時加算を切替"
+        title={isOver
+          ? `欠席時対応加算は月${ABSENT_ADDITION_MONTHLY_LIMIT}回までなので、この日は請求に入りません（クリックで切替）`
+          : 'クリックで欠席時加算を切替'}
       >
         {isSavingAbsent ? (
           <Loader2 className="h-3 w-3 animate-spin text-gray-400 mx-auto" />
+        ) : isOver ? (
+          <span className="inline-flex flex-col items-center leading-none">
+            <span className="inline-flex items-center justify-center w-5 h-5 rounded-full border border-gray-300 text-gray-400 text-[10px] font-bold line-through">✓</span>
+            <span className="mt-0.5 text-[9px] text-gray-500 whitespace-nowrap">上限超</span>
+          </span>
         ) : checked ? (
           <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-yellow-500 text-white text-[10px] font-bold">✓</span>
         ) : (
@@ -1179,7 +1198,9 @@ export function BillingChildMonthlyView({
                   </thead>
                   <tbody>
                     {gridServiceItems.map((item) => {
-                      const total = getTotalUnits(item)
+                      // 欠席時対応加算は月4回まで。合計は請求に入る回数を出し、5回目以降の日は「上限超」の印にする
+                      const isAbsentRow = item.trigger_field === 'absent' && item.category !== '保険外'
+                      const total = isAbsentRow ? absentSplit.billable.length : getTotalUnits(item)
                       return [
                         // 実績行
                         <tr key={`${item.id}-actual`}>
@@ -1220,6 +1241,13 @@ export function BillingChildMonthlyView({
                               >
                                 {isSaving ? (
                                   <Loader2 className="h-3 w-3 animate-spin text-gray-400 mx-auto" />
+                                ) : checked && isAbsentRow && absentOverDates.has(d) ? (
+                                  <span
+                                    className="block text-[8px] leading-tight text-gray-400 line-through"
+                                    title={`欠席時対応加算は月${ABSENT_ADDITION_MONTHLY_LIMIT}回までなので、この日は請求に入りません`}
+                                  >
+                                    上限超
+                                  </span>
                                 ) : checked ? (
                                   <div className="flex justify-center">
                                     <BillingCircle value={circleVal} small />
@@ -1230,6 +1258,11 @@ export function BillingChildMonthlyView({
                           })}
                           <td className="border border-gray-300 px-2 py-1 text-center font-bold text-indigo-700">
                             {total}
+                            {isAbsentRow && absentSplit.over.length > 0 && (
+                              <span className="block text-[9px] font-normal text-gray-500 whitespace-nowrap">
+                                上限超 {absentSplit.over.length}回
+                              </span>
+                            )}
                           </td>
                         </tr>,
                       ]
@@ -1618,7 +1651,12 @@ export function BillingChildMonthlyView({
                       )}
                       {hasAbsentItems && absentItem && (
                         <td className="border border-gray-300 text-center text-xs font-bold text-gray-700 bg-yellow-50/30">
-                          {days.filter((dateStr) => isItemChecked(absentItem, dateStr, dayDataMap.get(dateStr)!)).length}
+                          {absentSplit.billable.length}
+                          {absentSplit.over.length > 0 && (
+                            <span className="block text-[9px] font-normal text-gray-500 whitespace-nowrap">
+                              上限超 {absentSplit.over.length}回
+                            </span>
+                          )}
                         </td>
                       )}
                       {hasExtensionItems && extensionItem && (
