@@ -132,7 +132,7 @@ export default async function KokuhorenPrintPage({
   }))
 
   return (
-    <div className="p-4 sm:p-8">
+    <div className="p-4 sm:p-8 print:p-0">
       <div className="print:hidden mb-5 max-w-5xl mx-auto space-y-3">
         <Link
           href={`/billing?year=${parseInt(year)}&month=${parseInt(month)}`}
@@ -198,6 +198,10 @@ export default async function KokuhorenPrintPage({
         @media print {
           .kokuhoren-page { page-break-after: always; }
           .kokuhoren-page:last-child { page-break-after: auto; }
+          /* 明細書は A4 の幅（約733px）でそのまま組むと、10行でも請求額集計欄が2枚目に回っていた。
+             画面と同じ幅（976px）で組んでから縮め、「PDFで保存」と同じ見た目で1人1枚に収める
+             （給付費明細欄が20行ほどまでは1枚に入る）。976px × 0.74 ≒ 722px で、右に10pxほど余裕を残す */
+          .kokuhoren-detail-page { width: 976px; zoom: 0.74; }
         }
       `}</style>
 
@@ -213,7 +217,7 @@ export default async function KokuhorenPrintPage({
         {details.map((doc) => (
           <div
             key={`detail-${doc.child.certificateNumber}`}
-            className="kokuhoren-page bg-white border border-gray-200 rounded-lg p-6 print:border-0 print:p-0 print:rounded-none"
+            className="kokuhoren-page kokuhoren-detail-page bg-white border border-gray-200 rounded-lg p-6 print:border-0 print:p-0 print:rounded-none"
           >
             <KokuhorenDetailDocument data={doc} />
           </div>

@@ -1,7 +1,10 @@
 // 様式第二「障害児通所給付費・入所給付費等明細書」の印刷レイアウト（A4縦・児童ごとに1枚）。
 // 数字は請求CSVと同じ computeKokuhorenBilling の結果をそのまま表示する。
 
-import type { ChildComputed } from '@/lib/kokuhoren/build'
+import { statementDetailLines, type ChildComputed, type StatementDetailLine } from '@/lib/kokuhoren/build'
+
+/** 給付費明細欄の様式上の枠の数 */
+const DETAIL_MIN_ROWS = 10
 
 export type KokuhorenDetailData = {
   yearMonth: string
@@ -95,12 +98,11 @@ export function KokuhorenDetailDocument({ data }: { data: KokuhorenDetailData })
   const kind = c.serviceCode.slice(0, 2)
   const yen = (n: number) => n.toLocaleString('ja-JP')
 
-  // 給付費明細欄は様式上10行ぶんの枠がある
-  const lines = c.breakdown && c.breakdown.length > 0
-    ? c.breakdown
-    : [{ code: c.serviceCode, name: undefined as string | undefined, unitCount: 0, count: c.totalDays, units: c.totalUnits }]
-  const detailRows = [...lines]
-  while (detailRows.length < 10) detailRows.push(null as unknown as (typeof lines)[number])
+  // 給付費明細欄は国保連取込用 CSV の明細情報レコードと同じ行（同じコード・同じ単位数は1行にまとめる）。
+  // 様式の枠は10行。10行に満たないときは空行で埋め、こえるときは行を足す
+  // （左端の「給付費明細欄」のセルも行数に合わせて伸ばすので、11行目からも列がずれない）
+  const detailRows: Array<StatementDetailLine | null> = statementDetailLines(c)
+  while (detailRows.length < DETAIL_MIN_ROWS) detailRows.push(null)
 
   return (
     <div
@@ -307,7 +309,7 @@ export function KokuhorenDetailDocument({ data }: { data: KokuhorenDetailData })
             {detailRows.map((l, i) => (
               <tr key={i}>
                 {i === 0 && (
-                  <td rowSpan={10} style={{ ...label, width: '16px', writingMode: 'vertical-rl' }}>
+                  <td rowSpan={detailRows.length} style={{ ...label, width: '16px', writingMode: 'vertical-rl' }}>
                     給付費明細欄
                   </td>
                 )}

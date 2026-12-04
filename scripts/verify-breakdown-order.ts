@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import { sortBreakdownForStatement, sortStoredBreakdown, statementLines } from '../src/lib/billing/breakdown-order'
+import { statementDetailLines } from '../src/lib/kokuhoren/build'
 
 let passed = 0
 function check(name: string, fn: () => void) {
@@ -76,6 +77,46 @@ check('CSV・明細書に出す行：減算（マイナス）は残し、コー�
   ]
   const out = statementLines(lines, '63H592')
   assert.deepEqual(out.map((l) => [l.code, l.units]), [['63H592', 6090], ['638111', -59]])
+})
+
+const full = (code: string, name: string, unitCount: number, count: number) =>
+  ({ code, name, unitCount, count, units: unitCount * count })
+
+check('明細欄の行：送迎の迎え・送り（同じコード・同じ単位数）は「送迎加算」の1行にまとめる', () => {
+  const out = statementDetailLines({
+    serviceCode: '63H592', totalDays: 10, totalUnits: 0,
+    breakdown: [
+      full('63H592', '放デイ基本報酬（平日・算定2）', 609, 10),
+      full('636240', '送迎加算（迎え）', 54, 10),
+      full('636240', '送迎加算（送り）', 54, 8),
+      full('638111', '身体拘束廃止未実施減算', -59, 1),
+    ],
+  })
+  assert.deepEqual(out, [
+    { code: '63H592', name: '放デイ基本報酬（平日・算定2）', unitCount: 609, count: 10, units: 6090 },
+    { code: '636240', name: '送迎加算', unitCount: 54, count: 18, units: 972 },
+    { code: '638111', name: '身体拘束廃止未実施減算', unitCount: -59, count: 1, units: -59 },
+  ])
+})
+
+check('明細欄の行：コードが同じでも単位数がちがえばまとめない。名前がそろわないときは「・」でつなぐ', () => {
+  const out = statementDetailLines({
+    serviceCode: '63H592', totalDays: 1, totalUnits: 0,
+    breakdown: [
+      full('636240', '送迎加算（迎え）', 54, 1),
+      full('636240', '送迎加算（同一敷地）', 38, 1),
+      full('639999', '加算A', 10, 1),
+      full('639999', '加算B', 10, 2),
+    ],
+  })
+  assert.deepEqual(out.map((l) => [l.code, l.name, l.count]), [
+    ['636240', '送迎加算（迎え）', 1], ['636240', '送迎加算（同一敷地）', 1], ['639999', '加算A・加算B', 3],
+  ])
+})
+
+check('明細欄の行：内訳がないときは 1日あたり単位数×日数 の1行（印刷も CSV と同じ単位数を出す）', () => {
+  const out = statementDetailLines({ serviceCode: '631111', totalDays: 8, totalUnits: 4696, breakdown: [] })
+  assert.deepEqual(out, [{ code: '631111', unitCount: 587, count: 8, units: 4696 }])
 })
 
 console.log(`\n${passed} 件すべて合格`)
