@@ -1,5 +1,6 @@
 'use client'
 
+import { cancelReservationsKeepingApproved, keptDatesNotice } from '@/lib/reservation-cancel-guard'
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
@@ -612,50 +613,33 @@ export function ChildSchedulePlanner({
       .select(PLAN_SELECT)
       .single()
 
-    // ユニット変更・曜日縮小・終了日繰り上げ時に古い予約をキャンセル
+    // ユニット変更・曜日縮小・終了日繰り上げ時に古い予約をキャンセル。
+    // ただし保護者の利用連絡で承認ずみ（来る）の日の予約は残す（2026-12-06：前は承認ずみの日まで消していた）
+    let keptNotice: string | null = null
     if (oldPlan && !error) {
       const today = getTodayJST()
       const unitChanged = oldPlan.unit_id !== newUnitId
       const daysRemoved = (oldPlan.day_of_week ?? []).filter((d) => !newDays.includes(d))
       const endDateEarlier = newEndDate != null && (oldPlan.end_date == null || newEndDate < oldPlan.end_date)
 
+      let res = null
       if (unitChanged) {
         // ユニット変更: 旧ユニットの将来予約をキャンセル
-        await supabase
-          .from('usage_reservations')
-          .update({ status: 'cancelled' })
-          .eq('child_id', childId)
-          .eq('unit_id', oldPlan.unit_id)
-          .gte('date', today)
-          .in('status', ['confirmed', 'reserved', 'cancel_waiting'])
+        res = await cancelReservationsKeepingApproved(supabase, {
+          childId, unitId: oldPlan.unit_id, fromDate: today, statuses: ['confirmed', 'reserved', 'cancel_waiting'],
+        })
       } else if (daysRemoved.length > 0) {
         // 曜日が削除された: 削除された曜日に該当する将来予約のみキャンセル
-        const { data: futureRes } = await supabase
-          .from('usage_reservations')
-          .select('id, date')
-          .eq('child_id', childId)
-          .eq('unit_id', oldPlan.unit_id)
-          .gte('date', today)
-          .in('status', ['confirmed', 'reserved'])
-        const staleIds = (futureRes ?? [])
-          .filter((r) => daysRemoved.includes(new Date(r.date + 'T00:00:00').getDay()))
-          .map((r) => r.id)
-        if (staleIds.length > 0) {
-          await supabase
-            .from('usage_reservations')
-            .update({ status: 'cancelled' })
-            .in('id', staleIds)
-        }
+        res = await cancelReservationsKeepingApproved(supabase, {
+          childId, unitId: oldPlan.unit_id, fromDate: today, statuses: ['confirmed', 'reserved'], weekdays: daysRemoved,
+        })
       } else if (endDateEarlier) {
         // 終了日が前倒し: 新終了日より後の予約をキャンセル
-        await supabase
-          .from('usage_reservations')
-          .update({ status: 'cancelled' })
-          .eq('child_id', childId)
-          .eq('unit_id', oldPlan.unit_id)
-          .gt('date', newEndDate)
-          .in('status', ['confirmed', 'reserved'])
+        res = await cancelReservationsKeepingApproved(supabase, {
+          childId, unitId: oldPlan.unit_id, afterDate: newEndDate, statuses: ['confirmed', 'reserved'],
+        })
       }
+      keptNotice = res?.error ?? (res ? keptDatesNotice(res.keptDates) : null)
     }
 
     setEditSaving(false)
@@ -674,6 +658,7 @@ export function ChildSchedulePlanner({
       setPlans((prev) => prev.map((p) => p.id === planId ? data as unknown as Plan : p))
       setEditingId(null)
       setEditState(null)
+      if (keptNotice) alert(keptNotice)
       startTransition(() => router.refresh())
     }
   }
@@ -745,36 +730,34 @@ export function ChildSchedulePlanner({
   }
 
   const handleToggleActive = async (plan: Plan) => {
+    let keptNotice: string | null = null
     if (plan.is_active) {
-      const today = getTodayJST()
-      await supabase
-        .from('usage_reservations')
-        .update({ status: 'cancelled' })
-        .eq('child_id', plan.child_id)
-        .eq('unit_id', plan.unit_id)
-        .gte('date', today)
-        .in('status', ['confirmed', 'reserved'])
+      // 承認ずみの保護者の連絡がある日の予約は残す（2026-12-06）
+      const res = await cancelReservationsKeepingApproved(supabase, {
+        childId: plan.child_id, unitId: plan.unit_id, fromDate: getTodayJST(), statuses: ['confirmed', 'reserved'],
+      })
+      keptNotice = res.error ?? keptDatesNotice(res.keptDates)
     }
     await supabase.from('usage_plans').update({ is_active: !plan.is_active }).eq('id', plan.id)
     setPlans((prev) => prev.map((p) => p.id === plan.id ? { ...p, is_active: !p.is_active } : p))
+    if (keptNotice) alert(keptNotice)
   }
 
   const handleDelete = async (planId: string) => {
     if (!confirm('このスケジュールを削除しますか？')) return
     const plan = plans.find((p) => p.id === planId)
+    let keptNotice: string | null = null
     if (plan) {
-      const today = getTodayJST()
-      await supabase
-        .from('usage_reservations')
-        .update({ status: 'cancelled' })
-        .eq('child_id', childId)
-        .eq('unit_id', plan.unit_id)
-        .gte('date', today)
-        .in('status', ['confirmed', 'reserved', 'cancel_waiting'])
+      // 承認ずみの保護者の連絡がある日の予約は残す（2026-12-06：前は承認ずみの日まで消していた）
+      const res = await cancelReservationsKeepingApproved(supabase, {
+        childId, unitId: plan.unit_id, fromDate: getTodayJST(), statuses: ['confirmed', 'reserved', 'cancel_waiting'],
+      })
+      keptNotice = res.error ?? keptDatesNotice(res.keptDates)
     }
     await supabase.from('usage_plans').delete().eq('id', planId)
     setPlans((prev) => prev.filter((p) => p.id !== planId))
     setDaySettings((prev) => prev.filter((ds) => ds.plan_id !== planId))
+    if (keptNotice) alert(keptNotice)
   }
 
   /** 場所選択ボタン共通 */
