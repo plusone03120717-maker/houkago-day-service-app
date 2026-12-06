@@ -118,6 +118,11 @@ interface Props {
   switchTimeByChild?: Record<string, string>
   /** その日の保護者の連絡で、まだ処理していないもの（児童ID → お休みか利用か） */
   pendingContactByChild?: Record<string, 'absent' | 'attending'>
+  /**
+   * 週の予定のお知らせへの保護者の確認（@/lib/schedule-week-confirm-db の loadDayParentConfirmations）。
+   * confirmed＝確認ずみでその日は変わっていない、changed＝確認のあとでその日を施設が変えた
+   */
+  parentConfirmByChild?: Record<string, 'confirmed' | 'changed'>
   /** その日の承認ずみの利用連絡の区分（児童ID → service_type） */
   approvedServiceTypeByChild?: Record<string, string>
   /** 過ぎた日で、出席も欠席も付いていない記録（予定のまま）の日と件数 */
@@ -151,6 +156,7 @@ export function AttendanceBoard({
   canEdit = true,
   switchTimeByChild = {},
   pendingContactByChild = {},
+  parentConfirmByChild = {},
   approvedServiceTypeByChild = {},
   pastUnrecorded = [],
 }: Props) {
@@ -1029,6 +1035,17 @@ export function AttendanceBoard({
                           {sourceLabel && (
                             <span className={`ml-2 ${sourceLabel === 'いつもどおり' ? 'text-gray-400' : 'text-amber-600 font-medium'}`}>
                               予定の元：{sourceLabel}
+                            </span>
+                          )}
+                          {/* 週の予定のお知らせに、保護者が「確認しました」を押したか（利用状況の画面と同じ決め方） */}
+                          {parentConfirmByChild[child.id] === 'confirmed' && (
+                            <span className="ml-2 text-red-600 font-medium" title="週の予定のお知らせに、保護者が「確認しました」を押しています。この日の予定はそのあと変わっていません">
+                              保護者確認ずみ
+                            </span>
+                          )}
+                          {parentConfirmByChild[child.id] === 'changed' && (
+                            <span className="ml-2 rounded-full bg-amber-50 px-2 py-0.5 text-amber-800 font-medium ring-1 ring-amber-300">
+                              保護者の確認のあとで予定を変更（変更後の確認はまだ）
                             </span>
                           )}
                           {/* 日中一時を2回使う日（朝の日中一時・@/lib/daytime-morning）は、両方の時間を出す */}

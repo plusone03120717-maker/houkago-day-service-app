@@ -4,6 +4,7 @@ import type { FacilityScheduleDay } from '@/components/parent/usage-contact-cale
 import { getTodayJST } from '@/lib/utils'
 import {
   buildWeekSnapshots,
+  changedDates,
   childWeekState,
   daySignature,
   monthsOfWeek,
@@ -168,6 +169,70 @@ export async function loadStaffWeekOverview(weekStart: string): Promise<StaffWee
       : null,
     rows,
   }
+}
+
+/** 出席管理に出す、その日の保護者の確認 */
+export type DayParentConfirm =
+  /** 週の予定を確認ずみで、その日の予定はそのあと変わっていない */
+  | 'confirmed'
+  /** 確認のあとで、施設がその日の予定を変えた（保護者はまだ変更後を確認していない） */
+  | 'changed'
+
+/**
+ * 出席管理の行に出す、その日の保護者の確認（週の予定のお知らせへの「確認しました」・2026-12-06 スタッフの要望）。
+ * 利用状況の画面の「確認ずみ／変更後まだ」と同じ要約（daySignature）で、その日だけを比べる。
+ *
+ *  - 確認していない児童・まだ知らせていない週・確認したときにその日の予定が無かった児童は入れない
+ *    （保護者が見ていない日を「確認ずみ」にしない）。お休みの日も入れない
+ *  - 利用状況の画面は明日から先しか比べないが、出席管理はふつう当日を開く。当日・過ぎた日も比べる。
+ *    その日の出席の記録で時刻が予定と変わっていると「変更後まだ」になる（予定どおりに確定した日は変わらない）
+ *  - 読めないときは空で返す（出席管理を止めない）
+ */
+export async function loadDayParentConfirmations(
+  childIds: string[],
+  date: string
+): Promise<Record<string, DayParentConfirm>> {
+  const out: Record<string, DayParentConfirm> = {}
+  if (childIds.length === 0) return out
+  const admin = getAdminClient()
+  const weekStart = weekStartOf(date)
+  const [{ notice, error: noticeError }, { rows, error: confirmError }] = await Promise.all([
+    loadNotice(admin, weekStart),
+    loadConfirmations(admin, weekStart, childIds),
+  ])
+  if (noticeError || confirmError) {
+    console.error('出席管理：保護者の確認を読めませんでした', noticeError ?? confirmError)
+    return out
+  }
+  if (!notice) return out
+  // 確認したときに、その日の予定（来る日）があった児童だけ
+  const targets = rows.filter((r) => r.snapshot?.[date] && r.snapshot[date] !== 'absent')
+  if (targets.length === 0) return out
+
+  const { snapshots } = await loadWeekSchedule(admin, targets.map((r) => r.child_id), weekStart)
+  const today = getTodayJST()
+  for (const r of targets) {
+    const confirmedDay = r.snapshot[date]
+    const current = snapshots.get(r.child_id)?.[date]
+    const changed = date > today
+      // 明日から先：利用状況の画面と同じ比べ方
+      ? changedDates({ [date]: confirmedDay }, current === undefined ? {} : { [date]: current }, today).length > 0
+      // 当日・過ぎた日：確認したときに空だった項目（時刻など）を、出席の記録で埋めただけなら変わったとしない
+      : !sameExceptFilled(confirmedDay, current)
+    out[r.child_id] = changed ? 'changed' : 'confirmed'
+  }
+  return out
+}
+
+/**
+ * 当日・過ぎた日の比べ方。確認したときに入っていた項目が、今も同じなら同じ予定とみる
+ * （空だった利用時間・お迎えの時刻を、当日の出席の記録で埋めたのは変更にしない）
+ */
+export function sameExceptFilled(before: string, current: string | undefined): boolean {
+  if (current === undefined) return false
+  if (!before.startsWith('plan|') || !current.startsWith('plan|')) return before === current
+  const now = current.split('|')
+  return before.split('|').every((v, i) => v === '' || v === now[i])
 }
 
 /**
