@@ -109,9 +109,10 @@ export default async function AttendancePage({
       .gte('date', pastFrom),
     // 週の予定のお知らせに保護者が「確認しました」を押したか（利用状況の画面と同じ決め方）。
     // 読めなくても出席管理は出す
-    loadDayParentConfirmations(boardChildIds, today).catch(
-      (): Record<string, DayParentConfirm> => ({}),
-    ),
+    loadDayParentConfirmations(boardChildIds, today).catch((e): Record<string, DayParentConfirm> => {
+      console.error('出席管理：保護者の確認を読めませんでした', e)
+      return {}
+    }),
   ])
   const switchTimeByChild: Record<string, string> = {}
   for (const id of boardChildIds) switchTimeByChild[id] = defaultSwitchTime(isHoliday(id, today))

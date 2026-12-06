@@ -1039,13 +1039,13 @@ export function AttendanceBoard({
                           )}
                           {/* 週の予定のお知らせに、保護者が「確認しました」を押したか（利用状況の画面と同じ決め方） */}
                           {parentConfirmByChild[child.id] === 'confirmed' && (
-                            <span className="ml-2 text-red-600 font-medium" title="週の予定のお知らせに、保護者が「確認しました」を押しています（その日の予定はそのあと変わっていません）">
+                            <span className="ml-2 text-red-600 font-medium" title="週の予定のお知らせに、保護者が「確認しました」を押しています。この日の予定はそのあと変わっていません">
                               保護者確認ずみ
                             </span>
                           )}
                           {parentConfirmByChild[child.id] === 'changed' && (
-                            <span className="ml-2 text-gray-500 font-medium" title="保護者が確認したあとで、この日の予定を変えています。変更の確認はまだです">
-                              保護者確認：変更後まだ
+                            <span className="ml-2 rounded-full bg-amber-50 px-2 py-0.5 text-amber-800 font-medium ring-1 ring-amber-300">
+                              保護者の確認のあとで予定を変更（変更後の確認はまだ）
                             </span>
                           )}
                           {/* 日中一時を2回使う日（朝の日中一時・@/lib/daytime-morning）は、両方の時間を出す */}
