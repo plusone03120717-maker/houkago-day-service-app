@@ -1,6 +1,6 @@
 'use client'
 
-import { cancelReservationsKeepingApproved, keptDatesNotice } from '@/lib/reservation-cancel-guard'
+import { cancelReservationsKeepingApproved, cancelResultNotice } from '@/lib/reservation-cancel-guard'
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
@@ -639,7 +639,8 @@ export function ChildSchedulePlanner({
           childId, unitId: oldPlan.unit_id, afterDate: newEndDate, statuses: ['confirmed', 'reserved'],
         })
       }
-      keptNotice = res?.error ?? (res ? keptDatesNotice(res.keptDates) : null)
+      // 編集は先にスケジュールを保存しているので、失敗しても知らせるだけ（予約は残ったまま）
+      keptNotice = cancelResultNotice(res)
     }
 
     setEditSaving(false)
@@ -736,7 +737,12 @@ export function ChildSchedulePlanner({
       const res = await cancelReservationsKeepingApproved(supabase, {
         childId: plan.child_id, unitId: plan.unit_id, fromDate: getTodayJST(), statuses: ['confirmed', 'reserved'],
       })
-      keptNotice = res.error ?? keptDatesNotice(res.keptDates)
+      if (res.error) {
+        // 予約が読めない・キャンセルできないときは、スケジュールも止めない（あとでやり直せるように）
+        alert(`${cancelResultNotice(res)}\n\nスケジュールは止めていません。もう一度押してください。`)
+        return
+      }
+      keptNotice = cancelResultNotice(res)
     }
     await supabase.from('usage_plans').update({ is_active: !plan.is_active }).eq('id', plan.id)
     setPlans((prev) => prev.map((p) => p.id === plan.id ? { ...p, is_active: !p.is_active } : p))
@@ -752,7 +758,12 @@ export function ChildSchedulePlanner({
       const res = await cancelReservationsKeepingApproved(supabase, {
         childId, unitId: plan.unit_id, fromDate: getTodayJST(), statuses: ['confirmed', 'reserved', 'cancel_waiting'],
       })
-      keptNotice = res.error ?? keptDatesNotice(res.keptDates)
+      if (res.error) {
+        // 予約が読めない・キャンセルできないときは、スケジュールも消さない（あとでやり直せるように）
+        alert(`${cancelResultNotice(res)}\n\nスケジュールは消していません。もう一度押してください。`)
+        return
+      }
+      keptNotice = cancelResultNotice(res)
     }
     await supabase.from('usage_plans').delete().eq('id', planId)
     setPlans((prev) => prev.filter((p) => p.id !== planId))
