@@ -170,6 +170,51 @@ export async function loadStaffWeekOverview(weekStart: string): Promise<StaffWee
   }
 }
 
+/** 出席管理に出す、その日の保護者の確認 */
+export type DayParentConfirm =
+  /** 週の予定を確認ずみで、その日の予定はそのあと変わっていない */
+  | 'confirmed'
+  /** 確認のあとで、施設がその日の予定を変えた（保護者はまだ変更後を確認していない） */
+  | 'changed'
+
+/**
+ * 出席管理の行に出す、その日の保護者の確認（週の予定のお知らせへの「確認しました」・2026-12-06 スタッフの要望）。
+ * 利用状況の画面の「確認ずみ／変更後まだ」と同じ決め方で、その日に当てはめる。
+ * 確認していない児童・まだ知らせていない週は入れない。読めないときは空で返す（出席管理を止めない）。
+ */
+export async function loadDayParentConfirmations(
+  childIds: string[],
+  date: string
+): Promise<Record<string, DayParentConfirm>> {
+  const out: Record<string, DayParentConfirm> = {}
+  if (childIds.length === 0) return out
+  const admin = getAdminClient()
+  const weekStart = weekStartOf(date)
+  const [{ notice, error: noticeError }, { rows, error: confirmError }] = await Promise.all([
+    loadNotice(admin, weekStart),
+    loadConfirmations(admin, weekStart, childIds),
+  ])
+  if (noticeError || confirmError || !notice || rows.length === 0) return out
+
+  const { snapshots } = await loadWeekSchedule(admin, rows.map((r) => r.child_id), weekStart)
+  const today = getTodayJST()
+  for (const r of rows) {
+    const state = childWeekState({
+      current: snapshots.get(r.child_id),
+      notified: true,
+      noticeSnapshot: notice.snapshot?.[r.child_id],
+      confirmSnapshot: r.snapshot,
+      today,
+    })
+    if (state.status === 'confirmed') out[r.child_id] = 'confirmed'
+    // 週のほかの日だけが変わったときは、この日は確認ずみのまま
+    else if (state.status === 'changed') {
+      out[r.child_id] = state.changedSinceConfirm.includes(date) ? 'changed' : 'confirmed'
+    }
+  }
+  return out
+}
+
 /**
  * 「この週の予定を保護者に知らせる」。押した時点の全児童の予定を残す。
  * 2回目からは「変更を知らせる」の意味になり、残す予定を今のものに置きかえる。
