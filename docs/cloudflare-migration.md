@@ -9,6 +9,14 @@
 - 同じブランチを Vercel で試しに組み立てても通る。Vercel ではこれまでどおり動く。
 - 手元の Workers（workerd）で、ログイン画面と保護者の登録画面が開き、ログインしていないときはログイン画面へ戻されることを確かめた。
 
+## 2026-12-07 の更新
+
+- Cloudflare の Workers の有料プランに、plus One のアカウントで申しこんだ（依頼主）。手元の wrangler も plus One のアカウントでログイン済み。
+- master の最新（51件）を取りこんだ。週の予定の決まった時刻の処理3つ（土曜0時の知らせ・日曜17時の安全網・日曜18時の催促）を Cloudflare 側にも足した。
+- 試験用のデータベースに、抜けていた migration 193 を当てた（試験用だけ。本番には触っていない）。これで 195 までそろった。
+- 試験環境のアドレスは `https://houkago-app-staging.plus-one-naruse.workers.dev` になる（アカウントの workers.dev の名前が plus-one-naruse）。
+- このリポジトリは公開なので、試験用の値（公開用のキーも含む）は GitHub に置かない。組み立ては手元で行う。
+
 ## 試験環境（2026-11-16 に用意したもの）
 
 - データベース： Supabase に試験用のプロジェクト「houkago-staging」を作り、本番と同じ表の手順をすべて当てた。見本の名前の児童6人・ユニット2つ・いつもの予定と、試験用のログイン（システム管理者とスタッフ）を `npm run seed:staging` で入れた。本番のデータは写していない。
@@ -22,24 +30,39 @@
 |---|---|
 | 操作マニュアル（docs/manual.html） | Workers では実行中にファイルを読めないので、組み立ての前に `scripts/gen-docs-module.mjs` で文字列にして取りこむ |
 | FAX のメール（jFax） | nodemailer は Workers から Gmail につながらない。Workers で動くときだけ worker-mailer で送る |
-| 決まった時刻の処理（cron） | `cloudflare/worker.ts` が、今と同じ `/api/cron/...` を同じ認証で呼ぶ。時刻は `wrangler.jsonc` に書く |
+| 決まった時刻の処理（cron） | `cloudflare/worker.ts` が、今と同じ `/api/cron/...` を同じ認証で呼ぶ。時刻は `wrangler.jsonc` に書く。曜日は数字でなく名前（FRI・SUN）で書く（Cloudflare の数字の曜日は Vercel と数え方が違う）。vercel.json に cron を足したら、この2つにも足す |
 | 組み立ての出力先 | OpenNext は `.next` しか読まないので、Cloudflare 向けのときだけ `.next` に出す（`scripts/cf.mjs` が `CF_BUILD=1` を付ける） |
 | Next.js | OpenNext が 16.4.5 以上を求めるので、16.4.6 に上げた |
 
 ## 依頼主の操作が要るところ
 
-1. Cloudflare の Workers の有料プラン（月5ドル）に申しこむ。
-2. 試験用の Supabase のプロジェクトを作るかを決める。無料プランで作れるのは2つまで。
-3. 試験用の LINE を用意する（試験用の LIFF と、試験用の LINE チャンネル）。本物の保護者とスタッフに LINE が届かないようにするため。
-4. 手元で `npx wrangler login` を行い、Cloudflare にログインする。パスワードは依頼主が入れる。
+1. ~~Cloudflare の Workers の有料プラン（月5ドル）に申しこむ。~~ 2026-12-07 済み（plus One のアカウント）
+2. ~~試験用の Supabase のプロジェクトを作る。~~ 2026-11-16 済み（houkago-staging）
+3. 試験用の LINE を用意する（試験用の LIFF と、試験用の LINE チャンネル）。本物の保護者とスタッフに LINE が届かないようにするため。LIFF の行き先は `https://houkago-app-staging.plus-one-naruse.workers.dev/...` にする。
+4. ~~手元で `npx wrangler login` を行う。~~ 済み（plus One のアカウント）
 
-## 試験環境に出す流れ
+## 試験環境に出す流れ（2026-12-07 に初めて出した）
 
-1. 試験用の値を入れたファイル（`.env.staging` など。Git に入れない）を作る。DB・LINE・メールは試験用の値にする。
-2. `npx wrangler secret bulk .env.staging --env staging` で、試験環境（houkago-app-staging）にまとめて入れる。
-3. `NEXT_PUBLIC_` で始まる値は組み立てのときに要るので、組み立てる場所にも入れる。
-4. GitHub Actions か Linux の上で `npm run cf:deploy:staging` を動かす。Windows では組み立ての最後が権限で止まる。
-5. 試験環境で、全画面・LINE から開く画面（LIFF）・FAX・決まった時刻の処理を確かめる。決まった時刻の処理は試験環境では自動で動かないので、手で呼ぶ。
+1. 手元の `.env.staging`（Git に入れない）に試験用の値を入れておく。
+2. `npm run cf:deploy:staging` で、組み立てて試験環境（houkago-app-staging）に出す。公開用の値（NEXT_PUBLIC_...）は `.env.staging` から自動で読み、アドレスは試験環境のものにする。Windows でも動く（ショートカットを作れないときは `scripts/symlink-copy-win.mjs` が中身を写す）。
+3. 秘密の値を入れ直すときは、`.env.staging` から要るものだけ（サーバー用のキー・Turnstile の秘密のキー・CRON_SECRET など）を別のファイルに抜き出し、`npx wrangler secret bulk <ファイル> --env staging` で入れる。DB のパスワードや試験用ログインのパスワードは入れない。
+4. 試験環境で、全画面・LINE から開く画面（LIFF）・FAX・決まった時刻の処理を確かめる。決まった時刻の処理は試験環境では自動で動かないので、`Authorization: Bearer <CRON_SECRET>` を付けて手で呼ぶ（`?dry=1` で送らずに確かめられるものが多い。anomaly-check は dry が無く、試験用の DB に点検の結果を書く）。
+
+### 2026-12-07 に試験環境で確かめたこと
+
+- ログイン画面が開く。ログインしていないと、ダッシュボード・マニュアル・保護者の画面はログイン画面へ戻される。
+- 画面に組みこまれた Supabase の宛先が試験用（rzspybadxbnjbkyzmsyl）で、本番の宛先は入っていない。
+- 決まった時刻の処理：合言葉なしは 401。合言葉つきで anomaly-check・schedule-week-remind（dry）・schedule-week-auto-notify（dry）・schedule-week-weekly-notify（dry）が動く。
+- まだ：ログインしてからの各画面（依頼主か、依頼主がこのアドレスを指定したうえで Claude が試験用のログインで確かめる）・LIFF・FAX。
+
+## 本番に切り替える前に用意するもの
+
+- 本番の値（Vercel の本番の環境変数と同じもの）を `.env.production`（Git に入れない）にまとめ、`wrangler secret bulk` で houkago-app に入れる。
+- **本番の Worker（houkago-app）は、切り替えの日まで出さない。** 出した時点で決まった時刻の処理が動き始め、Vercel の cron と二重に LINE が送られるため。切り替えの日に、Cloudflare に出すのと同時に vercel.json の crons を外して Vercel を出し直す（または Vercel の画面で Cron を止める）。
+- 本番のアドレスを決める（`houkago-app.plus-one-naruse.workers.dev` のままか、独自のドメインか）。決まったら NEXT_PUBLIC_APP_URL をそのアドレスにして組み立てる。
+- Turnstile（ログイン画面）の本番のサイトキーの「使ってよいホスト名」に、新しいアドレスを足す。
+- Supabase（本番）の Authentication の URL の設定（Site URL・Redirect URLs）に新しいアドレスを足す（メールのリンクなどを使っている場合）。
+- LINE Developers：保護者・スタッフの LIFF のエンドポイント URL と、Messaging API の Webhook URL を新しいアドレスに変える（切り替えの日に。戻すときは Vercel のアドレスに戻す）。
 
 ## 本番に切り替える日
 
