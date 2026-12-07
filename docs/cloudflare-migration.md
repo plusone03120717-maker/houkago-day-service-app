@@ -88,7 +88,12 @@
 
 - 本番の値（Vercel の本番の環境変数と同じもの）を `.env.production`（Git に入れない）にまとめ、`wrangler secret bulk` で houkago-app に入れる。
 - **本番の Worker（houkago-app）は、切り替えの日まで出さない。** 出した時点で決まった時刻の処理が動き始め、Vercel の cron と二重に LINE が送られるため。切り替えの日に、Cloudflare に出すのと同時に vercel.json の crons を外して Vercel を出し直す（または Vercel の画面で Cron を止める）。
-- 本番のアドレスを決める（`houkago-app.plus-one-naruse.workers.dev` のままか、独自のドメインか）。決まったら NEXT_PUBLIC_APP_URL をそのアドレスにして組み立てる。
+- 本番のアドレスは **plus-one-naruse.com のサブドメイン** にする（12/7 依頼主の決定・作業は 12/10 のあと）。名前は切り替えの準備のときに決める（候補：houkago.plus-one-naruse.com）。
+  - plus-one-naruse.com は登録はエックスサーバーだが、DNS はすでに Cloudflare（houkago-app と同じ plus One のアカウント 9612750a…）。エックスサーバーは触らずに済み、費用も増えない。
+  - 足し方：wrangler.jsonc の本番に `"routes": [{ "pattern": "<名前>.plus-one-naruse.com", "custom_domain": true }]` を書いて出す（または Cloudflare の画面の Worker の「ドメインとルート」で足す）。DNS のレコードは自動で作られる。
+  - 今は `*.plus-one-naruse.com` のワイルドカードがエックスサーバーの「無効なURLです」の画面に向いている（12/7 確認）。Worker のアドレスを足すと、その名前だけ Worker が優先される。
+  - NEXT_PUBLIC_APP_URL をそのアドレスにして組み立てる。`src/app/api/cron/billing-month-start/route.ts`・`scripts/fax-check.ts`・`scripts/run-billing-month-start.ts` に書いてある vercel.app のアドレスも直す。
+- 古いアドレス（houkago-day-service-app-kotti.vercel.app）を開いた人は、新しいアドレスへ自動で移す（Vercel 側に転送を入れる）。ブラウザでログインする保護者のブックマークやホーム画面のアイコンがそのまま使えるので、保護者へのお知らせは要らない。LINE から開く人は liff.line.me のリンクが変わらないので影響なし。スタッフには新しいアドレスを1回伝える。戻すときは転送を外す。
 - Turnstile（ログイン画面）の本番のサイトキーの「使ってよいホスト名」に、新しいアドレスを足す。
 - Supabase（本番）の Authentication の URL の設定（Site URL・Redirect URLs）に新しいアドレスを足す（メールのリンクなどを使っている場合）。
 - LINE Developers：保護者・スタッフの LIFF のエンドポイント URL と、Messaging API の Webhook URL を新しいアドレスに変える（切り替えの日に。戻すときは Vercel のアドレスに戻す）。
