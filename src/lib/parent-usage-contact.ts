@@ -100,9 +100,19 @@ export type FacilityScheduleDay = {
   service_start_time?: string | null
   service_end_time?: string | null
   transport_type?: TransportType | null
+  /**
+   * お迎えの時刻（学校などで子どもと出る時刻）。行きの送迎がある日だけ。
+   * その日の記録の送迎の出発 > 保護者の利用連絡 > 特定日 > 曜日別 > 計画。
+   * どれにも無ければ null（表示する側で利用開始の10分前にする）。
+   */
+  pickup_time?: string | null
   /** 送迎の行き先・帰り先（@/lib/transport-place の値） */
   pickup_place?: string | null
   dropoff_place?: string | null
+  /** その日（記録 > 予定）に日中一時も使うか。承認画面で「いつもは両方」を初期値にするのに使う */
+  daytime_support?: boolean
+  /** 日中一時の開始（両方の日の切りかえ） */
+  daytime_support_start_time?: string | null
 }
 
 /** 受給者証の給付日数上限（児童ごと） */
@@ -268,6 +278,8 @@ export async function saveUsageContactsForDates(
       assigned_service_end_time: null,
       assigned_daytime_start_time: null,
       assigned_daytime_end_time: null,
+      assigned_daytime_morning_start_time: null,
+      assigned_daytime_morning_end_time: null,
       note: e.note ?? null,
       reported_via: 'portal',
       reported_at: reportedAt,
@@ -292,9 +304,49 @@ export async function saveUsageContactsForDates(
     }
   }))
 
+  // 承認ずみと同じ中身の出し直しは、承認待ちに戻さない（カード6・2026-11-17）。
+  // まとめて申しこむと承認ずみの日も混ざり、同じ承認をやり直すことになっていた。
+  // 時間・送迎・場所・メモのどれかが違えば、今までどおり承認待ちに戻す
+  const childIds = [...new Set(records.map((r) => r.child_id))]
+  const { data: existingRaw } = await supabase
+    .from('parent_attendance_contacts')
+    .select(
+      'child_id, date, status, approval_status, service_start_time, service_end_time, transport_type, ' +
+      'pickup_location_type, pickup_address_id, dropoff_location_type, dropoff_address_id, note'
+    )
+    .in('child_id', childIds)
+    .in('date', dates)
+    .eq('approval_status', 'approved')
+    .eq('status', 'attending')
+  type Existing = {
+    child_id: string; date: string; service_start_time: string | null; service_end_time: string | null
+    transport_type: string | null; pickup_location_type: string | null; pickup_address_id: string | null
+    dropoff_location_type: string | null; dropoff_address_id: string | null; note: string | null
+  }
+  const approvedByKey = new Map(
+    ((existingRaw ?? []) as unknown as Existing[]).map((e) => [`${e.child_id}|${e.date}`, e])
+  )
+  const t5 = (v: string | null | undefined) => (v ? v.slice(0, 5) : null)
+  const sameAsApproved = (r: (typeof records)[number]) => {
+    const e = approvedByKey.get(`${r.child_id}|${r.date}`)
+    if (!e || r.status !== 'attending') return false
+    return (
+      t5(e.service_start_time) === t5(r.service_start_time) &&
+      t5(e.service_end_time) === t5(r.service_end_time) &&
+      e.transport_type === r.transport_type &&
+      e.pickup_location_type === r.pickup_location_type &&
+      (e.pickup_address_id ?? null) === (r.pickup_address_id ?? null) &&
+      e.dropoff_location_type === r.dropoff_location_type &&
+      (e.dropoff_address_id ?? null) === (r.dropoff_address_id ?? null) &&
+      (e.note ?? '') === (r.note ?? '')
+    )
+  }
+  const changed = records.filter((r) => !sameAsApproved(r))
+  if (changed.length === 0) return {}
+
   const { error } = await supabase
     .from('parent_attendance_contacts')
-    .upsert(records, { onConflict: 'child_id,date' })
+    .upsert(changed, { onConflict: 'child_id,date' })
 
   if (error) {
     console.error('[parent-usage-contact] upsert error:', error)
@@ -527,7 +579,8 @@ export async function loadFacilitySchedule(
         'child_id, date, status, check_in_time, check_out_time, ' +
         'basic_service, service_start_time, service_end_time, ' +
         'daytime_support, daytime_support_start_time, daytime_support_end_time, ' +
-        'pickup_type, units (name)'
+        'daytime_morning_start_time, daytime_morning_end_time, ' +
+        'pickup_type, pickup_departure_time, units (name)'
       )
       .in('child_id', childIds)
       .gte('date', startDate)
@@ -622,7 +675,12 @@ export async function loadFacilitySchedule(
     daytime_support: boolean | null
     daytime_support_start_time: string | null
     daytime_support_end_time: string | null
+    /** 朝の日中一時（放デイの前にもう1回・@/lib/daytime-morning） */
+    daytime_morning_start_time: string | null
+    daytime_morning_end_time: string | null
     pickup_type: TransportType | null
+    /** お迎えの出発＝学校などで子どもと出る時刻（@/lib/transport-timing） */
+    pickup_departure_time: string | null
   }
 
   const planRows = (plans ?? []) as unknown as PlanFull[]
@@ -735,6 +793,10 @@ export async function loadFacilitySchedule(
         ? usageSpan([
             att.basic_service !== false ? [att.service_start_time, att.service_end_time] : null,
             att.daytime_support ? [att.daytime_support_start_time, att.daytime_support_end_time] : null,
+            // 朝の日中一時がある日は、その開始がその日の始まり
+            att.daytime_support && att.basic_service !== false
+              ? [att.daytime_morning_start_time, att.daytime_morning_end_time]
+              : null,
           ])
         : undefined
       const plannedSpan = planned
@@ -743,6 +805,11 @@ export async function loadFacilitySchedule(
             planned.daytimeSupport ? [planned.daytimeSupportStartTime, planned.daytimeSupportEndTime] : null,
           ])
         : undefined
+
+      const transportType = (res?.transport_type ?? att?.pickup_type ?? planned?.transportType ?? null) as
+        | TransportType
+        | null
+      const usesPickup = transportType === 'pickup_only' || transportType === 'both'
 
       out.push({
         child_id: e.childId,
@@ -754,12 +821,18 @@ export async function loadFacilitySchedule(
         // その日の記録があればそれが最新。無ければ利用スケジュールから引く
         service_start_time: attSpan?.start ?? plannedSpan?.start ?? null,
         service_end_time: attSpan?.end ?? plannedSpan?.end ?? null,
-        transport_type:
-          (res?.transport_type ?? att?.pickup_type ?? planned?.transportType ?? null) as
-            | TransportType
-            | null,
+        transport_type: transportType,
+        // お迎えの時刻。記録がある日は記録だけを見る（記録の利用開始と予定のお迎えが
+        // 食い違うと、古い予定の時刻を見せてしまうため）。記録に無ければ表示側で
+        // 利用開始の10分前にする
+        pickup_time: usesPickup
+          ? (att ? att.pickup_departure_time : planned?.pickupTime) ?? null
+          : null,
         pickup_place: places.pickup,
         dropoff_place: places.dropoff,
+        daytime_support: att ? !!att.daytime_support : !!planned?.daytimeSupport,
+        daytime_support_start_time:
+          (att ? (att.daytime_support ? att.daytime_support_start_time : null) : planned?.daytimeSupportStartTime) ?? null,
       })
     }
   }

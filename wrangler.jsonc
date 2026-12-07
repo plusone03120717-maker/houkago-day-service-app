@@ -14,9 +14,17 @@
     "binding": "ASSETS"
   },
   "observability": { "enabled": true },
-  // 時刻は UTC（日本時間 − 9時間）。cloudflare/worker.ts の CRON_ROUTES と同じ値にする
+  // 時刻は UTC（日本時間 − 9時間）。cloudflare/worker.ts の CRON_ROUTES と同じ値にする。
+  // 曜日は名前（FRI・SUN）で書く。Cloudflare の数字の曜日は Vercel（0＝日曜）と数え方が違うため
   "triggers": {
-    "crons": ["0 21 * * *", "30 11 * * *", "0 22 28-31 * *"]
+    "crons": [
+      "0 21 * * *",
+      "30 11 * * *",
+      "0 22 28-31 * *",
+      "0 15 * * FRI",
+      "0 8 * * SUN",
+      "0 9 * * SUN"
+    ]
   },
   "env": {
     "staging": {

@@ -348,18 +348,8 @@ export function buildKokuhorenCsv(
         '', '',                                         // 入院日数・外泊日数
       ])
 
-      // K122 明細書 明細情報レコード（03）: サービスコードごとに1行。
-      // 送迎加算の迎え・送りのように同じコード・同じ単位数の内訳は1行にまとめる
-      // （国保連の明細書も「送迎加算1 54単位 × 往復の合計回数」の1行になっている）
-      const detailLines = c.breakdown && c.breakdown.length > 0
-        ? mergeSameCode(c.breakdown)
-        : [{
-            code: c.serviceCode,
-            unitCount: c.totalDays > 0 ? Math.round(c.totalUnits / c.totalDays) : c.totalUnits,
-            count: c.totalDays,
-            units: c.totalUnits,
-          }]
-      for (const line of detailLines) {
+      // K122 明細書 明細情報レコード（03）: サービスコードごとに1行（明細書の印刷と同じ行）
+      for (const line of statementDetailLines(c)) {
         rows.push([
           'K122', '03', ym, muni, fac, c.certificateNumber,
           line.code,
@@ -420,20 +410,55 @@ export function buildKokuhorenCsv(
   return { errors, warnings, fileName, bytes: toShiftJis(content) }
 }
 
-/** 同じサービスコード・同じ1回あたり単位数の内訳を1行にまとめる（並び順は最初に出てきた順） */
-function mergeSameCode(
-  lines: Array<{ code: string; unitCount: number; count: number; units: number }>,
-): Array<{ code: string; unitCount: number; count: number; units: number }> {
-  const merged = new Map<string, { code: string; unitCount: number; count: number; units: number }>()
+export type StatementDetailLine = { code: string; name?: string; unitCount: number; count: number; units: number }
+
+/**
+ * 明細書の給付費明細欄（＝ CSV の明細情報レコード K122-03）に出す行。
+ * 国保連取込用 CSV と明細書の印刷の両方がこれを使い、同じ行を出す。
+ *
+ * 送迎加算の迎え・送りのように同じコード・同じ単位数の内訳は1行にまとめる
+ * （国保連の明細書も「送迎加算1 54単位 × 往復の合計回数」の1行になっている）。
+ * 内訳がないときは 1日あたり単位数×日数 の概算で1行だけ出す。
+ */
+export function statementDetailLines(
+  c: Pick<ChildBillingInput, 'breakdown' | 'serviceCode' | 'totalDays' | 'totalUnits'>,
+): StatementDetailLine[] {
+  if (c.breakdown && c.breakdown.length > 0) return mergeSameCode(c.breakdown)
+  return [{
+    code: c.serviceCode,
+    unitCount: c.totalDays > 0 ? Math.round(c.totalUnits / c.totalDays) : c.totalUnits,
+    count: c.totalDays,
+    units: c.totalUnits,
+  }]
+}
+
+/**
+ * 同じサービスコード・同じ1回あたり単位数の内訳を1行にまとめる（並び順は最初に出てきた順）。
+ * 名前が違うとき（「送迎加算（迎え）」と「送迎加算（送り）」）は、末尾の（ ）を外してそろえば
+ * その名前（「送迎加算」）に、そろわなければ「・」でつなぐ。
+ */
+export function mergeSameCode(lines: StatementDetailLine[]): StatementDetailLine[] {
+  const merged = new Map<string, StatementDetailLine & { names: string[] }>()
   for (const l of lines) {
     const key = `${l.code}|${l.unitCount}`
     const prev = merged.get(key)
     if (prev) {
       prev.count += l.count
       prev.units += l.units
+      if (l.name && !prev.names.includes(l.name)) prev.names.push(l.name)
     } else {
-      merged.set(key, { code: l.code, unitCount: l.unitCount, count: l.count, units: l.units })
+      merged.set(key, {
+        code: l.code, unitCount: l.unitCount, count: l.count, units: l.units,
+        names: l.name ? [l.name] : [],
+      })
     }
   }
-  return [...merged.values()]
+  return [...merged.values()].map(({ names, ...l }) => ({ ...l, name: mergedName(names) }))
+}
+
+function mergedName(names: string[]): string | undefined {
+  if (names.length <= 1) return names[0]
+  const stripped = [...new Set(names.map((n) => n.replace(/[（(][^（）()]*[）)]\s*$/, '').trim()))]
+  if (stripped.length === 1 && stripped[0]) return stripped[0]
+  return names.join('・')
 }

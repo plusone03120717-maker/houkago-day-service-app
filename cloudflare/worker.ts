@@ -35,6 +35,13 @@ export const CRON_ROUTES: Record<string, string> = {
   '30 11 * * *': '/api/cron/punch-reminder',
   // 月末の数日の 7:00（日本時間）：月初めの請求の準備
   '0 22 28-31 * *': '/api/cron/billing-month-start',
+  // 毎週土曜 0:00（日本時間・金曜の夜中）：翌週の予定を保護者へ知らせる
+  // （vercel.json では「0 15 * * 5」。曜日は名前で書く）
+  '0 15 * * FRI': '/api/cron/schedule-week-weekly-notify',
+  // 毎週日曜 17:00（日本時間）：「変更を知らせる」の押し忘れの安全網
+  '0 8 * * SUN': '/api/cron/schedule-week-auto-notify',
+  // 毎週日曜 18:00（日本時間）：予定の「確認しました」の LINE の催促
+  '0 9 * * SUN': '/api/cron/schedule-week-remind',
 }
 
 const app = handler as OpenNextHandler

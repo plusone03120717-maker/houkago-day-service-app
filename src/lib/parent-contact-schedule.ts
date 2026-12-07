@@ -2,10 +2,12 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   resolveAssignment,
   assignmentToColumns,
+  hasMorning,
   type ServiceAssignment,
   type ServiceAssignmentType,
 } from '@/lib/parent-contact-service'
 import { getTodayJST } from '@/lib/utils'
+import { MORNING_CLEARED } from '@/lib/daytime-morning'
 import { CANCEL_MARKER_FIELDS, isCancelOnlyOverride, resolveTransportSlot } from '@/lib/schedule-defaults'
 import {
   deriveTransportTimes,
@@ -43,6 +45,9 @@ export type ParentContact = {
   assigned_service_end_time: string | null
   assigned_daytime_start_time: string | null
   assigned_daytime_end_time: string | null
+  /** 承認で決めた朝の日中一時（@/lib/daytime-morning） */
+  assigned_daytime_morning_start_time?: string | null
+  assigned_daytime_morning_end_time?: string | null
   transport_type: 'none' | 'pickup_only' | 'dropoff_only' | 'both'
   /** 保護者が指定した迎えに行く場所・送り届ける場所（@/lib/transport-place） */
   pickup_location_type: 'home' | 'school'
@@ -73,6 +78,7 @@ export const PARENT_CONTACT_COLUMNS =
   'id, child_id, date, status, service_type, service_start_time, service_end_time, ' +
   'assigned_service_start_time, assigned_service_end_time, ' +
   'assigned_daytime_start_time, assigned_daytime_end_time, ' +
+  'assigned_daytime_morning_start_time, assigned_daytime_morning_end_time, ' +
   'transport_type, pickup_location_type, pickup_address_id, ' +
   'dropoff_location_type, dropoff_address_id, ' +
   'applied_at, applied_unit_id, applied_reservation_id, absent_handling, note'
@@ -97,6 +103,7 @@ const ABSENT_CLEARED_FIELDS = {
   daytime_support: false,
   daytime_support_start_time: null,
   daytime_support_end_time: null,
+  ...MORNING_CLEARED,
   daytime_pickup_departure_time: null,
   daytime_pickup_arrival_time: null,
   daytime_dropoff_departure_time: null,
@@ -130,6 +137,33 @@ async function removeFromTransport(
       .eq('child_id', childId)
       .in('schedule_id', (schedules as { id: string }[]).map((s) => s.id))
   }
+}
+
+/**
+ * その日の送迎予定のうち、指定した向き（行き・帰り）の便からだけ外す。
+ * 承認で「送迎なし」「片道」に変わった向きの便に、子が残らないようにする。
+ */
+async function removeFromTransportDirections(
+  supabase: Client,
+  childId: string,
+  unitId: string,
+  date: string,
+  directions: ('pickup' | 'dropoff')[]
+): Promise<string | null> {
+  const { data: schedules, error } = await supabase
+    .from('transport_schedules')
+    .select('id')
+    .eq('unit_id', unitId)
+    .eq('date', date)
+    .in('direction', directions)
+  if (error) return `送迎の便の読みこみに失敗しました: ${error.message}`
+  if (!schedules || schedules.length === 0) return null
+  const { error: deleteError } = await supabase
+    .from('transport_details')
+    .delete()
+    .eq('child_id', childId)
+    .in('schedule_id', (schedules as { id: string }[]).map((s) => s.id))
+  return deleteError ? `送迎の便から外せませんでした: ${deleteError.message}` : null
 }
 
 /**
@@ -394,7 +428,12 @@ async function applyAttending(
     contact.transport_type === 'pickup_only' || contact.transport_type === 'both'
   const usesDropoff =
     contact.transport_type === 'dropoff_only' || contact.transport_type === 'both'
-  const starts = [assignment.serviceStartTime, assignment.daytimeStartTime]
+  // 朝の日中一時（放デイの前・@/lib/daytime-morning）がある日は、その開始がいちばん早い。
+  // お迎えは朝の開始に着く形になり、記録の欄は日中一時の欄（resolveTransportSlot）
+  const morning = hasMorning(assignment)
+    ? { start: assignment.morningStartTime!, end: assignment.morningEndTime! }
+    : null
+  const starts = [assignment.serviceStartTime, assignment.daytimeStartTime, morning?.start ?? null]
     .filter((t): t is string => !!t)
     .sort()
   const ends = [assignment.serviceEndTime, assignment.daytimeEndTime]
@@ -497,6 +536,8 @@ async function applyAttending(
     recordedStart && planned && planned === starts[0] ? recordedStart : planned
   const serviceStartTime = shifted(assignment.serviceStartTime)
   const daytimeStartTime = shifted(assignment.daytimeStartTime)
+  const morningStartTime = morning ? shifted(morning.start) : null
+  const morningEndTime = morning?.end ?? null
 
   const derived = deriveTransportTimes({
     serviceStart: recordedStart,
@@ -514,8 +555,9 @@ async function applyAttending(
     daytime_support: useDaytime,
     daytime_support_start_time: daytimeStartTime,
     daytime_support_end_time: assignment.daytimeEndTime,
+    daytime_morning_start_time: morningStartTime,
   }
-  const pickupSlot = resolveTransportSlot('pickup', slotSource)
+  let pickupSlot = resolveTransportSlot('pickup', slotSource)
   const dropoffSlot = resolveTransportSlot('dropoff', slotSource)
 
   /** 送迎の時刻を、記録先の欄に合わせた列名で組み立てる */
@@ -541,30 +583,60 @@ async function applyAttending(
     'daytime_dropoff_departure_time', 'daytime_dropoff_arrival_time',
   ] as const
 
-  const { data: existingAttendance } = await supabase
+  // 送迎の欄（向き × 放デイ/日中一時）ごとの、時刻・ドライバー・車種の列
+  const SLOT_FIELDS = ['departure_time', 'arrival_time', 'driver_member_id', 'vehicle_id'] as const
+  const SLOT_PREFIXES = {
+    pickup: ['pickup', 'daytime_pickup'],
+    dropoff: ['dropoff', 'daytime_dropoff'],
+  } as const
+  const STAFF_COLUMNS = [
+    'pickup_driver_member_id', 'pickup_vehicle_id',
+    'dropoff_driver_member_id', 'dropoff_vehicle_id',
+    'daytime_pickup_driver_member_id', 'daytime_pickup_vehicle_id',
+    'daytime_dropoff_driver_member_id', 'daytime_dropoff_vehicle_id',
+  ] as const
+
+  const { data: existingAttendance, error: attendanceReadError } = await supabase
     .from('daily_attendance')
     .select(
-      'id, status, basic_service, service_start_time, service_end_time, ' +
+      'id, status, pickup_type, basic_service, service_start_time, service_end_time, ' +
       'daytime_support, daytime_support_start_time, daytime_support_end_time, ' +
-      TRANSPORT_COLUMNS.join(', ')
+      'daytime_morning_start_time, daytime_morning_end_time, ' +
+      [...TRANSPORT_COLUMNS, ...STAFF_COLUMNS].join(', ')
     )
     .eq('child_id', contact.child_id)
     .eq('unit_id', unitId)
     .eq('date', contact.date)
     .maybeSingle()
+  if (attendanceReadError) {
+    return { error: `出欠記録の読みこみに失敗しました: ${attendanceReadError.message}` }
+  }
+
+  /** 使わなくなった向きの、送迎管理の便から外す */
+  const removedDirections: ('pickup' | 'dropoff')[] = []
+  /** 出欠記録への書きこみの失敗。予約の控え（手順4）は残してから返す */
+  let attendanceError: string | null = null
 
   if (existingAttendance) {
     const row = existingAttendance as unknown as {
       id: string
       status: string
+      pickup_type: string | null
       basic_service: boolean
       service_start_time: string | null
       service_end_time: string | null
       daytime_support: boolean
       daytime_support_start_time: string | null
       daytime_support_end_time: string | null
-    } & Record<(typeof TRANSPORT_COLUMNS)[number], string | null>
+      daytime_morning_start_time: string | null
+      daytime_morning_end_time: string | null
+    } & Record<(typeof TRANSPORT_COLUMNS)[number] | (typeof STAFF_COLUMNS)[number], string | null>
     const patch: Record<string, unknown> = {}
+    // 控えからの再現（assigned=false）では、スタッフが出席管理で足した朝の分を残す（下の「朝の日中一時」）。
+    // そのときお迎えは日中一時の欄のまま。放デイの欄へ戻すと、朝の分と送迎の欄が食い違う
+    if (!morning && !assigned && useBasic && useDaytime && row.daytime_morning_start_time && row.daytime_morning_end_time) {
+      pickupSlot = resolveTransportSlot('pickup', { ...slotSource, daytime_morning_start_time: row.daytime_morning_start_time })
+    }
     if (row.basic_service !== useBasic) patch.basic_service = useBasic
     if (row.daytime_support !== useDaytime) patch.daytime_support = useDaytime
 
@@ -610,11 +682,67 @@ async function applyAttending(
       patch.daytime_support_end_time = null
     }
 
+    // 朝の日中一時。両方の日で朝の分を決めたときだけ入れ、それ以外は消す（今までの日中一時と同じ扱い）
+    if (isRecorded) {
+      // 同上
+    } else if (morning) {
+      if (fill(row.daytime_morning_start_time, morningStartTime)) {
+        patch.daytime_morning_start_time = morningStartTime
+      }
+      if (fill(row.daytime_morning_end_time, morningEndTime)) {
+        patch.daytime_morning_end_time = morningEndTime
+      }
+    } else if (assigned && (row.daytime_morning_start_time || row.daytime_morning_end_time)) {
+      // 承認画面で朝の分を外して承認したときだけ消す。控えからの再現（assigned=false）では、
+      // スタッフが出席管理で足した朝の分を消さない
+      Object.assign(patch, MORNING_CLEARED)
+    } else if (!(useBasic && useDaytime) && (row.daytime_morning_start_time || row.daytime_morning_end_time)) {
+      // 両方の日でなくなったら、朝の分は残せない
+      Object.assign(patch, MORNING_CLEARED)
+    }
+
     // 送迎の時刻。前倒しで出席を付けてあるだけの日（まだ来ていない日）には入れる
     for (const [column, value] of Object.entries(transportColumns())) {
       if (fill(row[column as (typeof TRANSPORT_COLUMNS)[number]], value)) {
         patch[column] = value
       }
+    }
+
+    // 使わなくなった送迎を消す（2026-11-17 不具合 A）。
+    //
+    // 上の書きこみは「使う向き・使う欄」だけを埋める。以前「行き帰り」で承認した日や、
+    // 送迎管理でドライバーを決めた日を「送迎なし」「片道」で承認し直すと、
+    // 使わない向きの時刻・ドライバーが残り、送迎加算（到着の時刻で決まる）が付いたうえ、
+    // 送迎管理にもその子が出続けていた。放デイだけ → 両方 の切りかえでは、
+    // 帰りが放デイの欄と日中一時の欄の両方に残り、送迎加算が二重になるもとだった。
+    //
+    // 消し方は送迎管理の「取り下げ」（@/app/actions/transport の clearTransportDirection）と同じ。
+    // 使う向きでも、欄（放デイ/日中一時）が変わったときは、新しい欄が空なら
+    // 前の欄の時刻・ドライバー・車種を移してから消す（決めたドライバーを失わないため）。
+    // 実績の日（過ぎた日の出席）は、今までどおり何も触らない。
+    if (!isRecorded) {
+      for (const direction of ['pickup', 'dropoff'] as const) {
+        const uses = direction === 'pickup' ? usesPickup : usesDropoff
+        const slot = direction === 'pickup' ? pickupSlot : dropoffSlot
+        const [basicPrefix, daytimePrefix] = SLOT_PREFIXES[direction]
+        const target = uses ? (slot === 'daytime' ? daytimePrefix : basicPrefix) : null
+        for (const prefix of [basicPrefix, daytimePrefix]) {
+          if (prefix === target) continue
+          for (const field of SLOT_FIELDS) {
+            const from = `${prefix}_${field}` as keyof typeof row
+            const value = row[from] as string | null
+            if (!value) continue
+            if (target) {
+              const to = `${target}_${field}` as keyof typeof row
+              if (!row[to] && patch[to] === undefined) patch[to] = value
+            }
+            patch[from] = null
+          }
+        }
+        if (!uses) removedDirections.push(direction)
+      }
+      // 送迎区分も連絡のとおりにする（送迎管理は、この区分で送迎の対象かを見る）
+      if (row.pickup_type !== contact.transport_type) patch.pickup_type = contact.transport_type
     }
 
     // 利用時間は check_in_time / check_out_time にも同じ値を入れる。
@@ -625,7 +753,8 @@ async function applyAttending(
     // お休みとして記録済みの日を「やっぱり利用します」に変えた場合は予定に戻す
     if (row.status === 'absent') patch.status = 'scheduled'
     if (Object.keys(patch).length > 0) {
-      await supabase.from('daily_attendance').update(patch).eq('id', row.id)
+      const { error } = await supabase.from('daily_attendance').update(patch).eq('id', row.id)
+      if (error) attendanceError = `出欠記録（送迎・時間）の更新に失敗しました: ${error.message}`
     }
   } else if (
     useDaytime ||
@@ -634,7 +763,7 @@ async function applyAttending(
   ) {
     // 時間の希望も日中一時の指定も無い連絡で空の記録を作ると、
     // 出席管理が入力済みに見えてしまうので作らない
-    await supabase.from('daily_attendance').insert({
+    const { error } = await supabase.from('daily_attendance').insert({
       child_id: contact.child_id,
       unit_id: unitId,
       date: contact.date,
@@ -648,13 +777,29 @@ async function applyAttending(
       daytime_support: useDaytime,
       daytime_support_start_time: useDaytime ? daytimeStartTime : null,
       daytime_support_end_time: useDaytime ? assignment.daytimeEndTime : null,
+      daytime_morning_start_time: morningStartTime,
+      daytime_morning_end_time: morningEndTime,
       ...transportColumns(),
       created_by: staffUserId,
     })
+    if (error) attendanceError = `出欠記録の作成に失敗しました: ${error.message}`
+  }
+  if (!existingAttendance) {
+    if (!usesPickup) removedDirections.push('pickup')
+    if (!usesDropoff) removedDirections.push('dropoff')
+  }
+
+  // 使わなくなった向きは、送迎管理の便からも外す
+  if (!attendanceError && removedDirections.length > 0) {
+    const problem = await removeFromTransportDirections(
+      supabase, contact.child_id, unitId, contact.date, removedDirections
+    )
+    if (problem) attendanceError = problem
   }
 
   // ── 4. 反映先を控える ──
-  await supabase
+  // 出欠記録に失敗しても、作った予約は控えておく（控えがないと非承認にしても予約が消せない）
+  const { error: markError } = await supabase
     .from('parent_attendance_contacts')
     .update({
       applied_at: new Date().toISOString(),
@@ -662,7 +807,9 @@ async function applyAttending(
       applied_reservation_id: createdReservationId,
     })
     .eq('id', contact.id)
+  if (markError) return { error: `反映の控えの保存に失敗しました: ${markError.message}` }
 
+  if (attendanceError) return { error: attendanceError }
   return { unitId }
 }
 

@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useState, useTransition } from 'react'
+import { useState, useTransition, type ReactNode } from 'react'
 import { formatDate, getTodayJST } from '@/lib/utils'
 import {
   Car,
@@ -24,16 +24,23 @@ import {
   defaultAssignment,
   validateAssignment,
   describeAssignment,
+  hasMorning,
   SERVICE_ASSIGNMENT_TYPES,
   SERVICE_ASSIGNMENT_LABELS,
   SERVICE_ASSIGNMENT_BADGE,
   type ServiceAssignment,
   type ServiceAssignmentType,
 } from '@/lib/parent-contact-service'
+import { defaultMorningSegment } from '@/lib/daytime-morning'
 import { placeLabel, type ChildTransportPlaces, type LocationType, toPlaceValue } from '@/lib/transport-place'
 import type { AbsentHandling } from '@/lib/parent-contact-schedule'
 import { ABSENCE_REASON_PRESETS } from '@/components/attendance/absence-reason-input'
-import { serviceStartFromPickupArrival } from '@/lib/transport-timing'
+import {
+  planChange,
+  withRequestedTimes,
+  assignmentDiffersFromRequest,
+  type CurrentPlan,
+} from '@/lib/parent-contact-quick'
 
 type TransportType = 'none' | 'pickup_only' | 'dropoff_only' | 'both'
 type ApprovalStatus = 'pending' | 'approved' | 'rejected'
@@ -52,6 +59,9 @@ type Contact = {
   assigned_service_end_time: string | null
   assigned_daytime_start_time: string | null
   assigned_daytime_end_time: string | null
+  /** 承認で決めた朝の日中一時（@/lib/daytime-morning） */
+  assigned_daytime_morning_start_time?: string | null
+  assigned_daytime_morning_end_time?: string | null
   transport_type: TransportType
   /** 保護者が指定した迎えに行く場所・送り届ける場所 */
   pickup_location_type: LocationType
@@ -97,70 +107,9 @@ const TRANSPORT_LABELS: Record<TransportType, string> = {
   dropoff_only: '送りのみ',
 }
 
-/**
- * その日にすでに入っている予定の中身。
- * 毎週の利用スケジュールから作られた日も含めて、保護者側と同じ解決で出している。
- */
-export type CurrentPlan = {
-  serviceStartTime: string | null
-  serviceEndTime: string | null
-  transportType: TransportType | null
-}
-
-/**
- * 「新しい申し込み」ではなく「入っている予定の変更」かを判定する。
- *
- * 予定が入っている日に連絡が来た場合、時間か送迎が今と違えば変更の希望。
- * ここを見分けられないと、変更のつもりで送られた連絡を新規と同じように
- * 承認してしまい、いまの時間のまま予定が残る。
- */
-function planChange(c: Contact, current: CurrentPlan | undefined) {
-  if (!current || c.status !== 'attending') return null
-  // 保護者が送ってくる開始時刻は「学校に着く時刻」なので、
-  // 記録されている利用開始（事業所に着く時刻）と比べるときは10分を足してそろえる。
-  // そろえないと、同じ内容の連絡がいつも「予定の変更」に見えてしまう
-  const requestedStart = fmtTime(c.service_start_time)
-  const usesPickup = c.transport_type === 'pickup_only' || c.transport_type === 'both'
-  const comparableStart =
-    requestedStart && usesPickup ? serviceStartFromPickupArrival(requestedStart) : requestedStart
-  const same =
-    comparableStart === (current.serviceStartTime ?? null) &&
-    fmtTime(c.service_end_time) === (current.serviceEndTime ?? null) &&
-    c.transport_type === (current.transportType ?? 'none')
-  return { current, changed: !same }
-}
-
-/**
- * いまの予定の割り振りに、保護者が希望した時刻を当てはめる。
- *
- * 予定の変更の連絡で、いまの予定の時刻を初期値にしたままだと、
- * そのまま承認したとき希望が反映されず元の時刻が残る（2026-10 に実際に起きた）。
- * 区分は施設が決めたものを引き継ぎ、時刻だけ希望に替える。
- *
- * 'both' は切り替え時刻を施設が決めるものなので、切り替え時刻はいまのまま残し、
- * 先のサービスの開始と後のサービスの終了だけを希望に替える
- * （11/5 森田歩くん：希望 14:30〜17:30 → 15:10〜17:45 のまま承認された）。
- * 切り替え時刻が希望の時間の外に出てしまう場合は、どう分けるかを決められないので触らない。
- */
-function withRequestedTimes(c: Contact, a: ServiceAssignment): ServiceAssignment {
-  const start = fmtTime(c.service_start_time)
-  const end = fmtTime(c.service_end_time)
-  if (a.serviceType === 'daytime_support') {
-    return { ...a, daytimeStartTime: start ?? a.daytimeStartTime, daytimeEndTime: end ?? a.daytimeEndTime }
-  }
-  if (a.serviceType === 'regular') {
-    return { ...a, serviceStartTime: start ?? a.serviceStartTime, serviceEndTime: end ?? a.serviceEndTime }
-  }
-  if (!a.serviceStartTime || !a.serviceEndTime || !a.daytimeStartTime || !a.daytimeEndTime) return a
-  const basicFirst = a.serviceStartTime <= a.daytimeStartTime
-  const switchTime = basicFirst ? a.serviceEndTime : a.daytimeEndTime
-  const newStart = start ?? (basicFirst ? a.serviceStartTime : a.daytimeStartTime)
-  const newEnd = end ?? (basicFirst ? a.daytimeEndTime : a.serviceEndTime)
-  if (!(newStart < switchTime && switchTime < newEnd)) return a
-  return basicFirst
-    ? { ...a, serviceStartTime: newStart, daytimeEndTime: newEnd }
-    : { ...a, daytimeStartTime: newStart, serviceEndTime: newEnd }
-}
+// その日にいま入っている予定の型と、予定の変更かどうか・希望とのずれの判定は、
+// スタッフ LINE の承認画面と共通（@/lib/parent-contact-quick）
+export type { CurrentPlan } from '@/lib/parent-contact-quick'
 
 /** 割り振りの時刻が同じか（区分の時間だけを比べる） */
 function sameTimes(a: ServiceAssignment, b: ServiceAssignment) {
@@ -168,7 +117,9 @@ function sameTimes(a: ServiceAssignment, b: ServiceAssignment) {
     a.serviceStartTime === b.serviceStartTime &&
     a.serviceEndTime === b.serviceEndTime &&
     a.daytimeStartTime === b.daytimeStartTime &&
-    a.daytimeEndTime === b.daytimeEndTime
+    a.daytimeEndTime === b.daytimeEndTime &&
+    (a.morningStartTime ?? null) === (b.morningStartTime ?? null) &&
+    (a.morningEndTime ?? null) === (b.morningEndTime ?? null)
   )
 }
 
@@ -265,9 +216,22 @@ type Props = {
   currentPlans: Record<string, CurrentPlan>
   /** 英会話に所属する児童（児童IDごと）。この児童だけ区分に「英会話」を出す */
   englishChoices: Record<string, EnglishUnitChoice>
+  /** 児発の教室だけに所属する児童。この児童は区分を「放デイ」ではなく「児発」と出す */
+  jihatsuChildIds?: string[]
   /** 承認・処理ができるか。システム管理者だけ true（施設長・スタッフは閲覧のみ） */
   canEdit?: boolean
+  /** 承認したのに予定へ反映できなかった連絡。直すまで上に出し続ける */
+  unappliedContacts?: UnappliedContact[]
+  /** 連絡IDごとの、両方の日の切りかえの既定（学校のある日 16:30・休みの日 16:00） */
+  switchTimes?: Record<string, string>
+  /** 出席記録に割り振りが無く、いつもの予定が「両方」の連絡の初期値（カード2） */
+  usualAssignments?: Record<string, ServiceAssignment>
+  /** usualAssignments を入れた連絡に出す説明 */
+  usualHints?: Record<string, string>
 }
+
+/** 承認したのに予定へ反映できなかった連絡（parent_attendance_contacts.apply_error） */
+export type UnappliedContact = { id: string; date: string; error: string; childName: string }
 
 /**
  * 英会話に所属する児童の教室の選択肢。
@@ -288,15 +252,25 @@ function isEnglish(a: ServiceAssignment, english: EnglishUnitChoice | undefined)
   return !!english && a.serviceType === 'regular' && a.unitId === english.englishUnitId
 }
 
-/** 区分の表示名。英会話の教室に入れる放デイは「英会話」と出す */
-function assignmentLabel(a: ServiceAssignment, english: EnglishUnitChoice | undefined) {
-  return isEnglish(a, english) ? '英会話' : SERVICE_ASSIGNMENT_LABELS[a.serviceType]
+/**
+ * 区分のボタン・表示の名前。児発の児童は「放デイ」を「児発」に読みかえる。
+ * 区分の 'regular' は「その教室の本体のサービス」で、児発の教室に入れれば請求も児発になる
+ */
+function typeLabel(t: ServiceAssignmentType, jihatsu: boolean) {
+  const label = SERVICE_ASSIGNMENT_LABELS[t]
+  return jihatsu ? label.replace('放デイ', '児発') : label
 }
 
-/** 割り振りの1行表示。英会話は「英会話 15:00〜16:00」と出す */
-function assignmentSummary(a: ServiceAssignment, english: EnglishUnitChoice | undefined) {
+/** 区分の表示名。英会話の教室に入れる放デイは「英会話」と出す */
+function assignmentLabel(a: ServiceAssignment, english: EnglishUnitChoice | undefined, jihatsu: boolean) {
+  return isEnglish(a, english) ? '英会話' : typeLabel(a.serviceType, jihatsu)
+}
+
+/** 割り振りの1行表示。英会話は「英会話 15:00〜16:00」、児発は「児発 10:00〜12:00」と出す */
+function assignmentSummary(a: ServiceAssignment, english: EnglishUnitChoice | undefined, jihatsu: boolean) {
   const text = describeAssignment(a)
-  return isEnglish(a, english) ? text.replace(/^放デイ/, '英会話') : text
+  if (isEnglish(a, english)) return text.replace(/^放デイ/, '英会話')
+  return jihatsu ? text.replace('放デイ', '児発') : text
 }
 
 /** 割り振りの時刻欄。空欄は「指定なし」として扱う */
@@ -306,16 +280,22 @@ function TimeRange({
   end,
   onStart,
   onEnd,
+  wide = false,
+  children,
 }: {
   label: string
   start: string | null
   end: string | null
   onStart: (v: string) => void
   onEnd: (v: string) => void
+  /** 長い名前（「朝の日中一時」など）のとき */
+  wide?: boolean
+  /** 時刻欄の右に置くもの（「外す」ボタンなど） */
+  children?: ReactNode
 }) {
   return (
     <div className="flex items-center gap-1.5 mt-1.5">
-      <span className="w-14 shrink-0 text-[11px] font-medium text-gray-600">{label}</span>
+      <span className={`${wide ? 'w-24' : 'w-14'} shrink-0 text-[11px] font-medium text-gray-600`}>{label}</span>
       <input
         type="time"
         aria-label={`${label}の開始時刻`}
@@ -331,6 +311,7 @@ function TimeRange({
         onChange={(e) => onEnd(e.target.value)}
         className="rounded border border-gray-300 px-1.5 py-1 text-xs text-gray-700"
       />
+      {children}
     </div>
   )
 }
@@ -346,18 +327,55 @@ function AssignmentEditor({
   contact,
   value,
   english,
+  jihatsu = false,
+  switchTime,
+  hint,
   onChange,
 }: {
   contact: Contact
   value: ServiceAssignment
   /** 英会話に所属する児童のときだけ渡す */
   english?: EnglishUnitChoice
+  /** 児発の児童か。区分の「放デイ」を「児発」と出す */
+  jihatsu?: boolean
+  /** 「両方」を押したときの切りかえの既定（学校のある日 16:30・休みの日 16:00） */
+  switchTime?: string
+  /** いつもの予定から入れたときの説明 */
+  hint?: string
   onChange: (next: ServiceAssignment) => void
 }) {
   const showBasic = value.serviceType !== 'daytime_support'
   const showDaytime = value.serviceType !== 'regular'
   const invalid = validateAssignment(value)
   const englishSelected = isEnglish(value, english)
+  // 朝の日中一時（放デイの前にもう1回・@/lib/daytime-morning）。「放デイ＋日中一時」のときだけ足せる。
+  // 足しただけで時刻がまだ空のときも欄を出しておく
+  const [morningOpen, setMorningOpen] = useState(false)
+  const morningShown =
+    value.serviceType === 'both' && (morningOpen || !!value.morningStartTime || !!value.morningEndTime)
+  // 朝の分を足せるのは、あとの日中一時が放デイのあとにある日（ふつうの形）
+  const eveningAfterBasic =
+    !value.daytimeStartTime || !value.serviceEndTime || value.daytimeStartTime >= value.serviceEndTime
+
+  /**
+   * 朝の分を足す。希望の開始が放デイの開始より前なら「希望の開始〜放デイの開始」を入れる。
+   * 放デイが希望の開始から始まっている（ふつうの「両方」の初期値）ときは、朝の開始＝希望の開始にして
+   * 終わりは空けておく。終わりを入れると放デイの開始もそこへ動く（setTime）
+   */
+  function addMorning() {
+    const d = defaultMorningSegment(contact.service_start_time, value.serviceStartTime)
+    setMorningOpen(true)
+    onChange({
+      ...value,
+      morningStartTime: d?.start ?? (contact.service_start_time?.slice(0, 5) || null),
+      morningEndTime: d?.end ?? null,
+    })
+  }
+
+  function removeMorning() {
+    setMorningOpen(false)
+    onChange({ ...value, morningStartTime: null, morningEndTime: null })
+  }
 
   // 英会話の児童は、放デイ系のボタンを押したら英会話以外の教室に入れる。
   // 英会話だけに所属する児童には「英会話」だけを出す（放デイを押しても英会話に入るため）
@@ -372,6 +390,10 @@ function AssignmentEditor({
     if (value.serviceType === 'both') {
       if (key === 'daytimeEndTime' && !value.serviceStartTime) next.serviceStartTime = v || null
       if (key === 'serviceStartTime' && !value.daytimeEndTime) next.daytimeEndTime = v || null
+      // 朝の日中一時の終わり＝放デイの始まり。放デイの開始が空か、朝の開始と同じ（希望の開始のまま）なら合わせる
+      if (key === 'morningEndTime' && v && (!value.serviceStartTime || value.serviceStartTime === value.morningStartTime)) {
+        next.serviceStartTime = v
+      }
     }
     onChange(next)
   }
@@ -379,6 +401,9 @@ function AssignmentEditor({
   return (
     <div className="mt-2 rounded-lg border border-gray-200 bg-white px-3 py-2">
       <p className="text-[11px] font-semibold text-gray-600">サービス区分を決める</p>
+      {hint && value.serviceType === 'both' && (
+        <p className="mt-1 rounded bg-indigo-50 px-2 py-1 text-[11px] text-indigo-700">{hint}</p>
+      )}
       <div className="flex flex-wrap gap-1.5 mt-1.5">
         {types.map((t) => (
           <button
@@ -386,8 +411,8 @@ function AssignmentEditor({
             onClick={() =>
               onChange(
                 english
-                  ? { ...defaultAssignment(contact, t), unitId: english.otherUnitId }
-                  : defaultAssignment(contact, t)
+                  ? { ...defaultAssignment(contact, t, switchTime), unitId: english.otherUnitId }
+                  : defaultAssignment(contact, t, switchTime)
               )
             }
             className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
@@ -396,7 +421,7 @@ function AssignmentEditor({
                 : 'border border-gray-300 bg-white text-gray-600 hover:bg-gray-50'
             }`}
           >
-            {SERVICE_ASSIGNMENT_LABELS[t]}
+            {typeLabel(t, jihatsu)}
           </button>
         ))}
         {english && (
@@ -415,8 +440,27 @@ function AssignmentEditor({
         )}
       </div>
 
+      {/* 朝の日中一時がある日は、使う順（日中一時 → 放デイ → 日中一時）に並べる */}
+      {morningShown && (
+        <TimeRange
+          label="朝の日中一時"
+          wide
+          start={value.morningStartTime ?? null}
+          end={value.morningEndTime ?? null}
+          onStart={(v) => setTime('morningStartTime', v)}
+          onEnd={(v) => setTime('morningEndTime', v)}
+        >
+          <button
+            type="button"
+            onClick={removeMorning}
+            className="text-[11px] text-red-500 hover:text-red-700 hover:underline"
+          >
+            外す
+          </button>
+        </TimeRange>
+      )}
       {/* 通しで使う日は日中一時が先に来ることが多いので、その順で並べる */}
-      {showDaytime && (
+      {showDaytime && !morningShown && (
         <TimeRange
           label="日中一時"
           start={value.daytimeStartTime}
@@ -427,16 +471,45 @@ function AssignmentEditor({
       )}
       {showBasic && (
         <TimeRange
-          label={englishSelected ? '英会話' : '放デイ'}
+          label={englishSelected ? '英会話' : jihatsu ? '児発' : '放デイ'}
           start={value.serviceStartTime}
           end={value.serviceEndTime}
           onStart={(v) => setTime('serviceStartTime', v)}
           onEnd={(v) => setTime('serviceEndTime', v)}
         />
       )}
+      {showDaytime && morningShown && (
+        <TimeRange
+          label="あとの日中一時"
+          wide
+          start={value.daytimeStartTime}
+          end={value.daytimeEndTime}
+          onStart={(v) => setTime('daytimeStartTime', v)}
+          onEnd={(v) => setTime('daytimeEndTime', v)}
+        />
+      )}
+      {value.serviceType === 'both' && !morningShown && (
+        <button
+          type="button"
+          onClick={addMorning}
+          disabled={!eveningAfterBasic}
+          title={eveningAfterBasic
+            ? '放デイの前にも日中一時を使う日（冬休みなど）に、朝の分を足します'
+            : '朝の日中一時は、日中一時が放デイのあとにある日にだけ足せます'}
+          className="mt-1.5 text-[11px] font-medium text-purple-700 hover:underline disabled:text-gray-300 disabled:no-underline"
+        >
+          ＋ 朝の日中一時を足す（放デイの前にも使う日）
+        </button>
+      )}
 
       {invalid ? (
         <p className="mt-1.5 text-[11px] text-red-600">{invalid}</p>
+      ) : hasMorning(value) ? (
+        <p className="mt-1.5 text-[11px] text-gray-400">
+          朝の日中一時がある日は、お迎えは日中一時の送迎（往）、帰りは日中一時の送迎（復）になり、
+          放デイの送迎は付きません。お迎え＝朝の開始時刻（事業所到着はその10分後）、
+          送り＝あとの日中一時の終了時刻に出発します
+        </p>
       ) : (
         <p className="mt-1.5 text-[11px] text-gray-400">
           承認すると、この利用時間から送迎の時刻が入ります。
@@ -460,10 +533,13 @@ function ContactCard({
   reviewing,
   assignment,
   english,
+  jihatsu,
   places,
   onAssignmentChange,
   onReviewed,
   onApproval,
+  switchTime,
+  hint,
 }: {
   contact: Contact
   approval: ApprovalStatus
@@ -481,11 +557,15 @@ function ContactCard({
   assignment: ServiceAssignment
   /** 英会話に所属する児童のときだけ渡す */
   english: EnglishUnitChoice | undefined
+  /** 児発の児童か。区分の「放デイ」を「児発」と出す */
+  jihatsu: boolean
   /** 送迎の場所を名前で出すための選択肢 */
   places: ChildTransportPlaces | undefined
   onAssignmentChange: (next: ServiceAssignment) => void
   onReviewed: (id: string, handling: AbsentHandling, absenceReason?: string) => void
   onApproval: (id: string, next: ApprovalStatus) => void
+  switchTime?: string
+  hint?: string
 }) {
   const editable = needsApproval(c) && approval === 'pending'
   // 「欠席として記録」で出席管理に入る欠席理由。保護者のメモを初期値にする
@@ -520,7 +600,7 @@ function ContactCard({
               ? 'キャンセル'
               : editable
                 ? '区分未定'
-                : assignmentLabel(assignment, english)}
+                : assignmentLabel(assignment, english, jihatsu)}
           </span>
           {hasTransport(c) && (
             <span className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 font-medium">
@@ -659,20 +739,30 @@ function ContactCard({
               contact={c}
               value={assignment}
               english={english}
+              jihatsu={jihatsu}
+              switchTime={switchTime}
+              hint={hint}
               onChange={onAssignmentChange}
             />
             {/* 予定の変更は、ご希望の時刻が最初から入っている（withRequestedTimes）。
                 希望を受けずにいまの時間のまま承認したいときは1タップで戻せるようにする */}
             {change?.changed && (() => {
-              const requested = withRequestedTimes(c, assignment)
+              const requested = withRequestedTimes(c, assignment, switchTime)
               const usingRequested = sameTimes(assignment, requested)
-              const keep = planned && planned.serviceType === assignment.serviceType ? planned : undefined
+              // ご希望を当てはめて区分が変わった（両方 → 放デイだけ など）ときも、いまの予定へ戻せるようにする
+              const fromPlanned = planned ? withRequestedTimes(c, planned, switchTime) : undefined
+              const keep =
+                planned &&
+                (planned.serviceType === assignment.serviceType ||
+                  (fromPlanned && fromPlanned.serviceType === assignment.serviceType && sameTimes(fromPlanned, assignment)))
+                  ? planned
+                  : undefined
               // 放デイ＋日中一時で、いまの切り替え時刻がご希望の時間の外にある日は
               // 自動では分けられない。黙っているとそのまま承認されてしまうので知らせる
               if (assignment.serviceType === 'both' && keep && sameTimes(keep, requested)) {
                 return (
                   <p className="mt-1.5 text-[11px] text-amber-700">
-                    ご希望の時間（{fmtTime(c.service_start_time) ?? '—'}〜{fmtTime(c.service_end_time) ?? '—'}）は自動で割り振れません。放デイと日中一時の時刻を入れ直してから承認してください
+                    ご希望の時間（{fmtTime(c.service_start_time) ?? '—'}〜{fmtTime(c.service_end_time) ?? '—'}）は自動で割り振れません。{jihatsu ? '児発' : '放デイ'}と日中一時の時刻を入れ直してから承認してください
                   </p>
                 )
               }
@@ -697,7 +787,7 @@ function ContactCard({
         ) : (
           needsApproval(c) &&
           approval === 'approved' && (
-            <p className="mt-1 text-xs text-gray-500">{assignmentSummary(assignment, english)}</p>
+            <p className="mt-1 text-xs text-gray-500">{assignmentSummary(assignment, english, jihatsu)}</p>
           )
         )}
       </div>
@@ -780,7 +870,12 @@ export function ParentContactsBoard({
   transportPlaces,
   currentPlans,
   englishChoices,
+  jihatsuChildIds = [],
   canEdit = true,
+  unappliedContacts = [],
+  switchTimes = {},
+  usualAssignments = {},
+  usualHints = {},
 }: Props) {
   const router = useRouter()
   const [, startTransition] = useTransition()
@@ -823,8 +918,10 @@ export function ParentContactsBoard({
   const assignmentOf = (c: Contact): ServiceAssignment => {
     const planned = initialAssignments[c.id]
     const initial =
-      planned && planChange(c, currentPlans[c.id])?.changed ? withRequestedTimes(c, planned) : planned
-    const a = assignments[c.id] ?? initial ?? resolveAssignment(c)
+      planned && planChange(c, currentPlans[c.id])?.changed
+        ? withRequestedTimes(c, planned, switchTimes[c.id])
+        : planned
+    const a = assignments[c.id] ?? initial ?? usualAssignments[c.id] ?? resolveAssignment(c)
     const english = englishChoices[c.child_id]
     if (!english || a.unitId !== undefined) return a
     return { ...a, unitId: english.defaultUnitIds[c.id] ?? english.englishUnitId }
@@ -917,6 +1014,16 @@ export function ParentContactsBoard({
    */
   async function markReviewed(ids: string[], handling: AbsentHandling, absenceReason?: string) {
     if (!canEdit || ids.length === 0) return
+    // 「予定から削除」は元に戻せない。欠席として残すか消すかで欠席時対応加算も変わるので1回聞く（カード6）
+    if (handling === 'delete') {
+      const targets = visible.filter((c) => ids.includes(c.id))
+      const what = targets.map((c) => `${c.children?.name ?? '不明'}さん ${formatDateLabel(c.date)}`).join('、')
+      const ok = window.confirm(
+        `${what || `${ids.length}件`}の予定と出欠の記録を消します。元に戻せません。\n` +
+        '欠席として残す場合は「欠席として記録」を選んでください。\n\n予定から削除しますか？'
+      )
+      if (!ok) return
+    }
     setReviewing(true)
     const res = await fetch('/api/parent-contacts/reviewed', {
       method: 'POST',
@@ -951,6 +1058,25 @@ export function ParentContactsBoard({
   }
 
   /**
+   * 承認ずみなのに予定へ反映できなかった連絡を、もう一度反映する。
+   * 承認したときの割り振り（連絡に保存ずみ）を使う。
+   */
+  async function retryApply(id: string) {
+    if (!canEdit) return
+    setReviewing(true)
+    const res = await fetch('/api/parent-contacts/approval', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, approvalStatus: 'approved' }),
+    })
+    const json = (await res.json().catch(() => ({}))) as { warning?: string; error?: string }
+    const problem = json.warning ?? json.error
+    if (problem) setWarnings((prev) => [...new Set([...prev, problem])])
+    setReviewing(false)
+    startTransition(() => router.refresh())
+  }
+
+  /**
    * 1件の連絡の承認状態を変える。
    * forced は、まとめて承認するときに全日へ同じ割り振りを当てるために使う
    * （state の反映を待たずに確実に同じ内容を送るため）。
@@ -976,6 +1102,19 @@ export function ParentContactsBoard({
           ...new Set([...prev, `${name}さん ${formatDateLabel(target.date)}：${invalid}`]),
         ])
         return
+      }
+      // ご希望と違う時間で承認するときは、押す前に1回だけ聞く（2026-11-22 幡野奏向くん 11/23：
+      // ご希望 10:00〜16:00 が、いまの予定の 15:10〜 のまま承認された）。
+      // まとめて承認（forced）は、まとめる前の確認で済ませる
+      if (!forced && assignmentDiffersFromRequest(target, assignment)) {
+        const name = target.children?.name ?? '不明'
+        const wish = `${fmtTime(target.service_start_time) ?? '—'}〜${fmtTime(target.service_end_time) ?? '—'}`
+        const ok = window.confirm(
+          `${name}さん ${formatDateLabel(target.date)}\n\n` +
+          `ご希望は ${wish} ですが、承認する時間は「${describeAssignment(assignment)}」です。\n` +
+          `ご希望の時間は予定に入りません。このまま承認しますか？`
+        )
+        if (!ok) return
       }
     }
 
@@ -1016,7 +1155,24 @@ export function ParentContactsBoard({
    * 変わるため、まとめ処理で決め打ちにせず1件ずつ選んでもらう。
    */
   async function reviewAll(list: Contact[]) {
-    for (const c of list.filter(needsApproval)) await setApproval(c.id, 'approved')
+    const targets = list.filter(needsApproval)
+    // いつもと区分が違う連絡と、いまの予定を変える連絡は、まとめて押す前に名前を見せる（カード2）
+    const attention = targets.filter((c) => {
+      const usual = usualAssignments[c.id] ?? initialAssignments[c.id]
+      const kindDiffers = !!usual && usual.serviceType !== assignmentOf(c).serviceType
+      return kindDiffers || !!planChange(c, currentPlans[c.id])?.changed
+    })
+    if (attention.length > 0) {
+      const names = attention
+        .map((c) => `・${c.children?.name ?? '不明'}さん ${formatDateLabel(c.date)}`)
+        .join('\n')
+      const ok = window.confirm(
+        `${targets.length}件を承認します。このうち${attention.length}件は、いつもと区分が違うか、いまの予定を変える連絡です。\n` +
+        `${names}\n\n中身を確かめてから承認するのがおすすめです。このまま全部を承認しますか？`
+      )
+      if (!ok) return
+    }
+    for (const c of targets) await setApproval(c.id, 'approved')
   }
 
   return (
@@ -1041,7 +1197,7 @@ export function ParentContactsBoard({
         </div>
         <p className="text-xs text-gray-500 mt-1">
           保護者が送るのは「利用したい時間」と「送迎の希望」だけです。
-          放デイ・日中一時のどちらでお預かりするかは、承認するときにここで決めてください
+          放デイ（児発の子は「児発」）・日中一時のどちらでお預かりするかは、承認するときにここで決めてください
           （英会話の子は「英会話」を選ぶと英会話の予定に入ります）。
           送迎の時刻は聞いていません（承認した利用時間から決まります）。行き先・帰り先だけ保護者が選びます。
           承認した利用連絡はそのまま利用状況・出席管理の利用予定になります。
@@ -1053,6 +1209,39 @@ export function ParentContactsBoard({
           （当日のお休みは従来どおり施設が電話で受けます）。
         </p>
       </div>
+
+      {/* 承認したのに予定へ反映できなかった連絡。画面を閉じても、直すまで出し続ける */}
+      {unappliedContacts.length > 0 && (
+        <div className="rounded-xl border-2 border-red-300 bg-red-50 px-4 py-3" role="alert">
+          <p className="flex items-center gap-1.5 text-sm font-bold text-red-800">
+            <AlertTriangle className="h-4 w-4" />
+            承認したのに、予定に入っていない連絡が {unappliedContacts.length} 件あります
+          </p>
+          <ul className="mt-2 space-y-1.5">
+            {unappliedContacts.map((u) => (
+              <li key={u.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-red-800">
+                <span className="font-bold whitespace-nowrap">
+                  {formatDateLabel(u.date)} {u.childName}さん
+                </span>
+                <span className="text-xs text-red-700">{u.error}</span>
+                {canEdit && (
+                  <button
+                    onClick={() => retryApply(u.id)}
+                    disabled={reviewing}
+                    className="rounded-md border border-red-300 bg-white px-2 py-0.5 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                  >
+                    もう一度反映する
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1.5 text-xs text-red-700">
+            「もう一度反映する」で直らないときは、利用状況ページ・出席管理でその日の予定を直してください。
+            反映できると、この表示は消えます。
+          </p>
+        </div>
+      )}
 
       {/* 予定へ反映できなかったものだけ理由を出す（承認の記録そのものは残っている） */}
       {warnings.length > 0 && (
@@ -1182,6 +1371,8 @@ export function ParentContactsBoard({
                     contact={c}
                     value={assignment}
                     english={englishChoices[c.child_id]}
+                    jihatsu={jihatsuChildIds.includes(c.child_id)}
+                    switchTime={switchTimes[c.id]}
                     onChange={(next) => setGroupAssignments((prev) => ({ ...prev, [g.key]: next }))}
                   />
 
@@ -1253,12 +1444,15 @@ export function ParentContactsBoard({
                         reviewing={reviewing}
                         assignment={assignmentOf(c)}
                         english={englishChoices[c.child_id]}
+                        jihatsu={jihatsuChildIds.includes(c.child_id)}
                         places={placesFor(c.child_id)}
                         onAssignmentChange={(next) =>
                           setAssignments((prev) => ({ ...prev, [c.id]: next }))
                         }
                         onReviewed={(id, handling, reason) => markReviewed([id], handling, reason)}
                         onApproval={setApproval}
+                        switchTime={switchTimes[c.id]}
+                        hint={assignments[c.id] ? undefined : usualHints[c.id]}
                       />
                     ))}
                   </div>

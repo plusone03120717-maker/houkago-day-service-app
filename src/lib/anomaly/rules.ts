@@ -477,6 +477,41 @@ const overlappingPlans: Rule = {
   },
 }
 
+const contactNotApplied: Rule = {
+  key: 'contact_not_applied',
+  label: '承認した利用連絡が予定に入っていない',
+  description:
+    '保護者の利用連絡を承認したのに、出欠記録・送迎へ反映できなかったものです。そのままだと出席管理・送迎管理・請求が保護者の連絡と食い違います。利用連絡の画面の「もう一度反映する」か、利用状況・出席管理で直してください。',
+  enabled: true,
+  run: (ctx) =>
+    ctx.unappliedContacts.map((c) =>
+      finding('contact_not_applied', 'high', c, 'parent_attendance_contacts',
+        `${label(c.date)} の利用連絡は承認ずみですが、予定に入っていません（${c.apply_error}）`,
+        { apply_error: c.apply_error, apply_error_at: c.apply_error_at })
+    ),
+}
+
+/**
+ * 過ぎた日なのに「予定」のままの出欠記録（カード3・2026-11-17）。
+ * かんたん入力の「予定どおりで確定」は、前の日までは出席にせず予定のまま保存する。
+ * 当日に出席・欠席を付け忘れると、請求（出席・欠席だけを数える）から静かに落ちる。
+ */
+const pastStillScheduled: Rule = {
+  key: 'past_still_scheduled',
+  label: '過ぎた日が「予定」のまま',
+  description:
+    '利用日が過ぎたのに、出席も欠席も付いていない記録です。請求は出席・欠席だけを数えるので、このままだとその日は請求に出ません。出席管理でその日を開いて、出席か欠席を付けてください。',
+  enabled: true,
+  run: (ctx) =>
+    ctx.attendance
+      .filter((a) => a.status === 'scheduled' && a.date < ctx.today)
+      .map((a) =>
+        finding('past_still_scheduled', 'high', a, 'daily_attendance',
+          `${label(a.date)} は過ぎた日ですが、出席も欠席も付いていません（予定のまま）`,
+          { status: a.status })
+      ),
+}
+
 /**
  * ルール一覧。追加するときはここに足すだけでよい。
  * 画面（/checks）はこの配列から説明とオン・オフ状況を表示する。
@@ -491,6 +526,8 @@ export const RULES: Rule[] = [
   pastMonthEdit,
   rapidBulkEntry,
   overlappingPlans,
+  contactNotApplied,
+  pastStillScheduled,
 ]
 
 export const RULE_LABELS: Record<string, string> = Object.fromEntries(

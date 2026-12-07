@@ -137,6 +137,28 @@ export default async function BillingPage({
   }
 
   const childrenUnits = (childrenUnitsRaw ?? []) as unknown as ChildWithUnit[]
+
+  // この月に出席・欠席・予定の記録がある「ユニット×児童」（2026-12-04 スタッフの要望）。
+  // 記録も請求明細もない児童（利用をやめた子など）は国保連請求の CSV に入らないので、
+  // 児童別の一覧では下にたたんで隠す。1回で返る件数に上限があるので、空のページが返るまで読む
+  // （上限が 1000 より小さくても取りこぼさない）。児童別のタブを開いたときだけ読む
+  const usedUnitChild = new Set<string>()
+  // 読めなかったときは、だれも隠さない（請求の対象を見落とさないため）
+  let usageLoaded = true
+  for (let from = 0; activeTab === 'children'; ) {
+    const { data: attRaw, error: attError } = await supabase
+      .from('daily_attendance')
+      .select('child_id, unit_id')
+      .gte('date', certMonthStart)
+      .lte('date', certMonthEnd)
+      .order('id')
+      .range(from, from + 999)
+    if (attError) { usageLoaded = false; break }
+    const att = (attRaw ?? []) as Array<{ child_id: string; unit_id: string | null }>
+    if (att.length === 0) break
+    for (const a of att) usedUnitChild.add(`${a.unit_id}|${a.child_id}`)
+    from += att.length
+  }
   const certs = (certsRaw ?? []) as CertRow[]
   const limitMgmts = (limitMgmtRaw ?? []) as LimitManagementRow[]
   // child_id → 最新の上限管理事業所（複数ある場合は start_date 最新を優先）
@@ -256,6 +278,7 @@ export default async function BillingPage({
                           name_kana: child.name_kana,
                           upperLimitManager: upperLimitMap.get(child.id) ?? null,
                           detail: detailByUnitChild[unit.id]?.[child.id] ?? null,
+                          hasUsage: !usageLoaded || usedUnitChild.has(`${unit.id}|${child.id}`),
                         }
                       })}
                   />

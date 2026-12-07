@@ -1,13 +1,12 @@
 'use client'
 
-import { useState, useTransition } from 'react'
+import { useEffect, useMemo, useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
-import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import {
-  ChevronLeft,
+  ChevronRight,
   AlertTriangle,
   FileText,
   BookOpen,
@@ -16,7 +15,6 @@ import {
   Save,
   CheckCircle,
   Pill,
-  Car,
   Bot,
 } from 'lucide-react'
 import { MedicationLogForm } from '@/components/medications/medication-log-form'
@@ -112,8 +110,14 @@ interface Props {
   holidayServiceEndTime: string
   /** 連絡帳の本文を書けるか。システム管理者だけ true（施設長・スタッフは見るだけ・2026-11-12 依頼主） */
   canEditContactNote?: boolean
-  /** 日中一時の有無と利用時間を変えられるか。システム管理者だけ true（施設長・スタッフは見るだけ・2026-11-12 依頼主） */
-  canEditAttendance?: boolean
+  /** 保存していない入力があるかを外へ知らせる（1画面で全員分の左の一覧が、子を変える前に聞くのに使う） */
+  onDirtyChange?: (dirty: boolean) => void
+  /** 「保存して次の未記録の子へ」を押して保存できたあとに呼ぶ。渡さなければボタンを出さない */
+  onSaveNext?: () => void
+  /** 次の未記録の子の名前（ボタンに出す）。いなければ null */
+  nextName?: string | null
+  /** 帯に出す「3人目 / 6名」など */
+  positionLabel?: string
 }
 
 
@@ -133,7 +137,10 @@ export function DailyRecordForm({
   defaultServiceEndTime,
   holidayServiceEndTime,
   canEditContactNote = true,
-  canEditAttendance = true,
+  onDirtyChange,
+  onSaveNext,
+  nextName,
+  positionLabel,
 }: Props) {
   const router = useRouter()
   const supabase = createClient()
@@ -169,14 +176,55 @@ export function DailyRecordForm({
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
 
-  const [bulletPoints, setBulletPoints] = useState('')
+  // メモ（箇条書き）は保存の対象ではないので、書きかけをこの端末に残しておく（子ども＋日付ごと）。
+  // 以前はページを離れると消えていた
+  const memoKey = `daily-memo:${child.id}:${date}`
+  const [bulletPoints, setBulletPointsState] = useState(() => {
+    if (typeof window === 'undefined') return ''
+    try { return window.localStorage.getItem(memoKey) ?? '' } catch { return '' }
+  })
+  const setBulletPoints = (v: string) => {
+    setBulletPointsState(v)
+    try {
+      if (v) window.localStorage.setItem(memoKey, v)
+      else window.localStorage.removeItem(memoKey)
+    } catch { /* 残せなくても入力はできる */ }
+  }
+  const clearMemoDraft = () => {
+    try { window.localStorage.removeItem(memoKey) } catch { /* なにもしない */ }
+  }
+  const [saveError, setSaveError] = useState<string | null>(null)
+  // 特記を消すかを聞いた答え（handleSave の中で使う）
+  const lastConfirm = useRef(false)
   const [generatingDaily, setGeneratingDaily] = useState(false)
   const [refiningNotable, setRefiningNotable] = useState(false)
 
-  // 日中一時利用
-  const [daytimeSupport, setDaytimeSupport] = useState(attendance?.daytime_support ?? false)
-  const [daytimeSupportStartTime, setDaytimeSupportStartTime] = useState(attendance?.daytime_support_start_time?.slice(0, 5) ?? '')
-  const [daytimeSupportEndTime, setDaytimeSupportEndTime] = useState(attendance?.daytime_support_end_time?.slice(0, 5) ?? '')
+  // 日中一時の有無と利用時間は、この画面では扱わない（2026-11-17 依頼主「いらないので消して大丈夫」）。
+  // 入力と保存は出席管理（かんたん入力）で行う
+
+  // ── 保存していない入力があるか ──
+  // 保存の対象（日常記録・特記・活動・連絡帳）を、開いたとき（保存したとき）の中身と比べる。
+  // メモ（箇条書き）は端末に下書きで残るので数えない
+  const snapshotOf = () => JSON.stringify([
+    dailyContent, hasNotable ? notableContent : '', hasNotable,
+    [...selectedPrograms].sort(), Object.entries(activityNotes).filter(([, v]) => v).sort(),
+    contactNoteContent,
+  ])
+  const [savedSnapshot, setSavedSnapshot] = useState(snapshotOf)
+  const dirty = snapshotOf() !== savedSnapshot
+  useEffect(() => { onDirtyChange?.(dirty) }, [dirty, onDirtyChange])
+
+  // ── 活動は「いつもどおり」なら1行にたたむ（施設長への提案の4） ──
+  // いつもどおり＝既定の活動（おやつ・学習教材）だけにチェックがあり、コメントが無い
+  const defaultProgramIds = useMemo(
+    () => programs.filter((p) => DEFAULT_PARTICIPATION_PROGRAM_NAMES.includes(p.name)).map((p) => p.id).sort(),
+    [programs]
+  )
+  const isUsualActivities =
+    usesDefaultPrograms &&
+    JSON.stringify([...selectedPrograms].sort()) === JSON.stringify(defaultProgramIds) &&
+    selectedPrograms.every((id) => !activityNotes[id])
+  const [activitiesOpen, setActivitiesOpen] = useState(!isUsualActivities)
 
   const generateDailyRecord = async () => {
     if (!bulletPoints.trim()) return
@@ -269,65 +317,82 @@ export function DailyRecordForm({
     }
   }
 
-  const handleSave = async () => {
-    if (!attendance) return
+  const handleSave = async (): Promise<boolean> => {
+    if (!attendance) return false
+
+    // 特記のチェックを外した（または本文を空にした）ときは、前の特記を消すかをその場で聞く。
+    // 以前は何もせず、取り消したつもりの特記が残っていた
+    const existingNotable = dailyRecords.find((r) => r.record_type === 'notable')
+    const removeNotable = !!existingNotable && !(hasNotable && notableContent.trim())
+    lastConfirm.current = removeNotable
+      ? window.confirm('前に保存した特記を消しますか？\n「キャンセル」なら特記は残したまま、ほかの内容を保存します。')
+      : false
+    const confirmedRemoveNotable = removeNotable && lastConfirm.current
+
     setSaving(true)
+    setSaveError(null)
+    // どの保存でも、失敗したら覚えておく（以前は結果を見ず、失敗しても「保存しました」と出ていた）
+    const errors: string[] = []
+    const check = (label: string, res: { error: { message: string } | null }) => {
+      if (res.error) errors.push(`${label}：${res.error.message}`)
+    }
 
     const existingDaily = dailyRecords.find((r) => r.record_type === 'daily_record')
     if (dailyContent) {
       if (existingDaily) {
-        await supabase
+        check('日常記録', await supabase
           .from('daily_records')
           .update({ content: dailyContent, has_notable_flag: false })
-          .eq('id', existingDaily.id)
+          .eq('id', existingDaily.id))
       } else {
-        await supabase.from('daily_records').insert({
+        check('日常記録', await supabase.from('daily_records').insert({
           attendance_id: attendance.id,
           record_type: 'daily_record',
           content: dailyContent,
           has_notable_flag: false,
           created_by: staffId,
-        })
+        }))
       }
     }
 
-    const existingNotable = dailyRecords.find((r) => r.record_type === 'notable')
-    if (hasNotable && notableContent) {
+    if (hasNotable && notableContent.trim()) {
       if (existingNotable) {
-        await supabase
+        check('特記', await supabase
           .from('daily_records')
           .update({ content: notableContent, has_notable_flag: true })
-          .eq('id', existingNotable.id)
+          .eq('id', existingNotable.id))
       } else {
-        await supabase.from('daily_records').insert({
+        check('特記', await supabase.from('daily_records').insert({
           attendance_id: attendance.id,
           record_type: 'notable',
           content: notableContent,
           has_notable_flag: true,
           created_by: staffId,
-        })
+        }))
       }
+    } else if (confirmedRemoveNotable && existingNotable) {
+      check('特記の削除', await supabase.from('daily_records').delete().eq('id', existingNotable.id))
     }
 
     for (const programId of selectedPrograms) {
       const existing = activities.find((a) => a.program_id === programId)
       if (existing) {
-        await supabase
+        check('活動記録', await supabase
           .from('daily_activities')
           .update({
             participated: true,
             achievement_level: null,
             evaluation_notes: activityNotes[programId] ?? null,
           })
-          .eq('id', existing.id)
+          .eq('id', existing.id))
       } else {
-        await supabase.from('daily_activities').insert({
+        check('活動記録', await supabase.from('daily_activities').insert({
           attendance_id: attendance.id,
           program_id: programId,
           participated: true,
           achievement_level: null,
           evaluation_notes: activityNotes[programId] ?? null,
-        })
+        }))
       }
     }
 
@@ -338,53 +403,56 @@ export function DailyRecordForm({
       const existing = activities.find((a) => a.program_id === prog.id)
       if (existing) {
         if (existing.participated) {
-          await supabase.from('daily_activities').update({ participated: false }).eq('id', existing.id)
+          check('活動記録', await supabase.from('daily_activities').update({ participated: false }).eq('id', existing.id))
         }
       } else if (usesDefaultPrograms && DEFAULT_PARTICIPATION_PROGRAM_NAMES.includes(prog.name)) {
-        await supabase.from('daily_activities').insert({
+        check('活動記録', await supabase.from('daily_activities').insert({
           attendance_id: attendance.id,
           program_id: prog.id,
           participated: false,
-        })
+        }))
       }
-    }
-
-    // 日中一時利用の利用時間のみ保存（送迎は一覧側で管理）。
-    // 施設長・スタッフは見るだけなので、出欠の行には触れない
-    if (canEditAttendance) {
-      await supabase
-        .from('daily_attendance')
-        .update({
-          daytime_support: daytimeSupport,
-          daytime_support_start_time: daytimeSupport ? (daytimeSupportStartTime || null) : null,
-          daytime_support_end_time: daytimeSupport ? (daytimeSupportEndTime || null) : null,
-        })
-        .eq('id', attendance.id)
     }
 
     // 連絡帳はシステム管理者だけが書く（施設長・スタッフの保存では連絡帳に触れない）
     if (canEditContactNote && contactNoteContent) {
       if (initialContactNote) {
-        await supabase
+        check('連絡帳', await supabase
           .from('contact_notes')
           .update({ content: contactNoteContent })
-          .eq('id', initialContactNote.id)
+          .eq('id', initialContactNote.id))
       } else {
-        await supabase.from('contact_notes').insert({
+        check('連絡帳', await supabase.from('contact_notes').insert({
           attendance_id: attendance.id,
           child_id: child.id,
           date,
           unit_id: unitId,
           content: contactNoteContent,
           staff_id: staffId,
-        })
+        }))
       }
     }
 
     setSaving(false)
+    if (errors.length > 0) {
+      // 失敗したら「保存しました」は出さず、入力は残したまま赤で知らせる
+      setSaveError(errors.join('\n'))
+      startTransition(() => router.refresh())
+      return false
+    }
+    clearMemoDraft()
+    // 保存できた中身を「保存ずみ」にする（これで子を変えても聞かれない）
+    setSavedSnapshot(snapshotOf())
+    onDirtyChange?.(false)
     setSaved(true)
     setTimeout(() => setSaved(false), 2000)
     startTransition(() => router.refresh())
+    return true
+  }
+
+  const handleSaveNext = async () => {
+    const ok = await handleSave()
+    if (ok) onSaveNext?.()
   }
 
   const programsByCategory = programs.reduce<Record<string, Program[]>>((acc, p) => {
@@ -396,18 +464,29 @@ export function DailyRecordForm({
 
   return (
     <div className="space-y-5 max-w-3xl mx-auto">
-      {/* 戻るボタン・ヘッダー */}
+      {/* ヘッダー（日付の切りかえと前の一覧へのリンクは、外枠 RecordsDayLayout の上の行にある） */}
       <div className="flex items-center gap-3">
-        <Link
-          href={`/records?date=${date}`}
-          className="p-2 rounded-lg hover:bg-gray-100 transition-colors"
-        >
-          <ChevronLeft className="h-5 w-5" />
-        </Link>
         <div>
           <h1 className="text-xl font-bold text-gray-900">{child.name} さんの記録</h1>
           <p className="text-sm text-gray-500">{formatDate(date, 'yyyy年MM月dd日')}</p>
         </div>
+      </div>
+
+      {/* 書いている子の名前と日付を、いつも上に出す（取り違えを防ぐ） */}
+      <div
+        className="sticky top-0 z-10 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border-2 border-indigo-500 bg-indigo-50 px-4 py-2"
+        data-testid="record-band"
+      >
+        <span className="text-lg font-black text-gray-900">{child.name} さん</span>
+        <span className="text-sm font-semibold text-indigo-800">{formatDate(date, 'MM/dd')}</span>
+        {positionLabel && <span className="text-xs font-medium text-indigo-700">{positionLabel}</span>}
+        {attendance && (
+          <span className="ml-auto text-xs text-indigo-700">
+            送迎 {({ both: '行き帰り', pickup_only: '行きだけ', dropoff_only: '帰りだけ', none: 'なし' } as Record<string, string>)[attendance.pickup_type] ?? 'なし'}
+            {attendance.daytime_support ? '・日中一時あり' : ''}
+          </span>
+        )}
+        {dirty && <span className="w-full text-[11px] font-semibold text-amber-700">保存していない入力があります</span>}
       </div>
 
       {/* 基本情報 */}
@@ -433,57 +512,6 @@ export function DailyRecordForm({
         </div>
       )}
 
-      {/* 日中一時利用（利用時間のみ）。施設長・スタッフは見るだけ */}
-      <fieldset disabled={!canEditAttendance} className="min-w-0">
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="flex items-center gap-2 text-base">
-            <label className="flex items-center gap-2 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={daytimeSupport}
-                onChange={(e) => setDaytimeSupport(e.target.checked)}
-                className="w-4 h-4 accent-purple-600"
-                disabled={!attendance}
-              />
-              <Car className="h-5 w-5 text-purple-500" />
-              日中一時利用
-            </label>
-          </CardTitle>
-        </CardHeader>
-        {daytimeSupport && (
-          <CardContent className="space-y-3">
-            <p className="text-xs font-semibold text-gray-500">利用時間</p>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs text-gray-600 mb-1 block">開始時間</label>
-                <input
-                  type="time"
-                  value={daytimeSupportStartTime}
-                  onChange={(e) => setDaytimeSupportStartTime(e.target.value)}
-                  className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-purple-500"
-                />
-              </div>
-              <div>
-                <label className="text-xs text-gray-600 mb-1 block">終了時間</label>
-                <input
-                  type="time"
-                  value={daytimeSupportEndTime}
-                  onChange={(e) => setDaytimeSupportEndTime(e.target.value)}
-                  className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-purple-500"
-                />
-              </div>
-            </div>
-            <p className="text-xs text-gray-400">
-              {canEditAttendance
-                ? '※ 送迎時間の入力は「日々の記録」一覧の送迎入力から行ってください'
-                : '※ 日中一時の有無と利用時間は見るだけです。変えるのはシステム管理者です'}
-            </p>
-          </CardContent>
-        )}
-      </Card>
-      </fieldset>
-
       {/* 活動プログラム */}
       <Card>
         <CardHeader className="pb-3">
@@ -493,7 +521,24 @@ export function DailyRecordForm({
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          {Object.entries(programsByCategory).map(([category, progs]) => (
+          {!activitiesOpen && (
+            <div className="flex flex-wrap items-center gap-2 text-sm" data-testid="activities-usual">
+              <span className="text-gray-600">いつもどおり：</span>
+              {selectedPrograms.map((pid) => (
+                <span key={pid} className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
+                  {programs.find((p) => p.id === pid)?.name}
+                </span>
+              ))}
+              <button
+                type="button"
+                onClick={() => setActivitiesOpen(true)}
+                className="ml-auto text-xs font-medium text-indigo-700 hover:underline"
+              >
+                変える
+              </button>
+            </div>
+          )}
+          {activitiesOpen && Object.entries(programsByCategory).map(([category, progs]) => (
             <div key={category}>
               <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">{category}</p>
               <div className="space-y-2">
@@ -528,7 +573,7 @@ export function DailyRecordForm({
               </div>
             </div>
           ))}
-          {programs.length === 0 && (
+          {activitiesOpen && programs.length === 0 && (
             <p className="text-sm text-gray-400 text-center py-4">
               活動プログラムがまだ登録されていません
             </p>
@@ -606,7 +651,7 @@ export function DailyRecordForm({
                   className="flex items-center gap-1 text-xs text-red-600 hover:text-red-800 disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <Wand2 className="h-3 w-3" />
-                  {refiningNotable ? '整えています...' : 'AI文章生成'}
+                  {refiningNotable ? '整えています...' : '文章を整える'}
                 </button>
               </div>
             )}
@@ -695,10 +740,19 @@ export function DailyRecordForm({
         </CardContent>
       </Card>
 
+      {/* 保存に失敗したとき（入力は残っているので、もう一度保存できる） */}
+      {saveError && (
+        <div role="alert" className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">
+          <p className="font-bold">保存できていない内容があります。もう一度「記録を保存」を押してください。</p>
+          <p className="mt-1 whitespace-pre-line text-xs text-red-700">{saveError}</p>
+        </div>
+      )}
+
       {/* 保存ボタン */}
-      <div className="flex justify-end gap-3 pb-6">
+      <div className="flex flex-wrap justify-end gap-3 pb-6">
         <Button
-          onClick={handleSave}
+          variant={onSaveNext ? 'outline' : undefined}
+          onClick={() => { void handleSave() }}
           disabled={saving || !attendance}
           className="px-8"
         >
@@ -710,10 +764,16 @@ export function DailyRecordForm({
           ) : (
             <>
               <Save className="h-4 w-4" />
-              {saving ? '保存中...' : '記録を保存'}
+              {saving ? '保存中...' : onSaveNext ? '保存だけ' : '記録を保存'}
             </>
           )}
         </Button>
+        {onSaveNext && (
+          <Button onClick={() => { void handleSaveNext() }} disabled={saving || !attendance} className="px-6">
+            {nextName ? `保存して次の未記録の子へ（${nextName}さん）` : '保存する（これで全員済み）'}
+            <ChevronRight className="h-4 w-4" />
+          </Button>
+        )}
       </div>
     </div>
   )

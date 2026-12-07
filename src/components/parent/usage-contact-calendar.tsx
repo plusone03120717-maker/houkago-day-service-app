@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { getJapaneseHolidayName } from '@/lib/japanese-holidays'
 import { Loader2, ChevronLeft, ChevronRight, X, Car, Clock } from 'lucide-react'
 import { AutoTextarea } from '@/components/ui/auto-textarea'
@@ -18,6 +18,7 @@ import {
   type LocationType,
 } from '@/lib/transport-place'
 import { pickupArrivalFromServiceStart } from '@/lib/transport-timing'
+import { scheduleTimeText } from '@/lib/parent-schedule-text'
 
 /**
  * 保護者が利用する日を連絡するカレンダー。
@@ -96,6 +97,8 @@ export type FacilityScheduleDay = {
   service_start_time?: string | null
   service_end_time?: string | null
   transport_type?: TransportType | null
+  /** お迎えの時刻（学校などで子どもと出る時刻）。行きの送迎がある日だけ */
+  pickup_time?: string | null
   pickup_place?: string | null
   dropoff_place?: string | null
 }
@@ -412,10 +415,14 @@ function ChildEntryFields({
   <div className="flex items-center gap-1.5 mb-2">
     <Car className="h-3.5 w-3.5 text-indigo-500" />
     <span className="text-xs font-semibold text-gray-600">送迎</span>
-    <span className="text-[10px] text-gray-400">（必要なものを選ぶ）</span>
+    <span className="text-[10px] text-gray-400">（行き・帰りは両方選べます）</span>
   </div>
-  <div className="grid grid-cols-2 gap-2">
+  {/* 「行き」「帰り」を両方外すと送迎なしになるが、それだと分かりにくいという
+      声があったので、1回で選べる「送迎なし」も並べる（選ぶと行き・帰りが外れる） */}
+  <div className="grid grid-cols-3 gap-2">
     <button
+      type="button"
+      aria-pressed={entry.goPickup}
       onClick={() => onChange({ goPickup: !entry.goPickup })}
       className={`rounded-lg py-2.5 text-xs font-medium transition-colors ${
         entry.goPickup
@@ -426,6 +433,8 @@ function ChildEntryFields({
       行き
     </button>
     <button
+      type="button"
+      aria-pressed={entry.goDropoff}
       onClick={() => onChange({ goDropoff: !entry.goDropoff })}
       className={`rounded-lg py-2.5 text-xs font-medium transition-colors ${
         entry.goDropoff
@@ -435,12 +444,19 @@ function ChildEntryFields({
     >
       帰り
     </button>
+    <button
+      type="button"
+      aria-pressed={!entry.goPickup && !entry.goDropoff}
+      onClick={() => onChange({ goPickup: false, goDropoff: false })}
+      className={`rounded-lg py-2.5 text-xs font-medium transition-colors ${
+        !entry.goPickup && !entry.goDropoff
+          ? 'bg-gray-600 text-white shadow-sm'
+          : 'bg-gray-50 text-gray-600 border border-gray-200'
+      }`}
+    >
+      送迎なし
+    </button>
   </div>
-  {!entry.goPickup && !entry.goDropoff && (
-    <p className="mt-2 text-[10px] text-gray-400">
-      どちらも選ばない場合は「送迎なし」として連絡します
-    </p>
-  )}
 
   {/* 時刻は聞かない。施設が利用時間から決める。
       代わりに「どこへ」を選んでもらう */}
@@ -503,12 +519,14 @@ function requestStartOf(sched: FacilityScheduleDay): string | null {
   return start && usesPickup ? pickupArrivalFromServiceStart(start) : start
 }
 
-/** 「14:00〜17:30／行き帰りの送迎」のように、その日の予定の中身を1行で表す */
-function describeScheduleDay(sched: FacilityScheduleDay): string | null {
-  const start = requestStartOf(sched)
-  const end = sched.service_end_time ?? null
-  const time = start || end ? `${start ?? '—'}〜${end ?? '—'}` : null
-  const transport = sched.transport_type ? TRANSPORT_TEXT[sched.transport_type] : null
+/**
+ * 「お迎え 14:20（学校）／お送り 17:30 出発」のように、その日の予定の中身を1行で表す。
+ * 時刻の言い方は「予定の確認」と同じ（@/lib/parent-schedule-text）。
+ * 送迎なしの日だけ「／送迎なし」を足す（時刻だけでは送迎の有無が分からないため）。
+ */
+function describeScheduleDay(sched: FacilityScheduleDay, placeLabel?: (value: string | null | undefined) => string | null): string | null {
+  const time = scheduleTimeText(sched, placeLabel)
+  const transport = sched.transport_type === 'none' ? TRANSPORT_TEXT.none : null
   const parts = [time, transport].filter((v): v is string => !!v)
   return parts.length > 0 ? parts.join('／') : null
 }
@@ -655,6 +673,17 @@ export function UsageContactCalendar({
 
   function placesFor(childId: string): ChildTransportPlaces | undefined {
     return places.find((p) => p.childId === childId)
+  }
+
+  /**
+   * 登録住所（祖父母宅など）の値を、その児童の選択肢の名前にする。
+   * 学校・自宅は「学校」「ご自宅」のままにする（「学校（○○小学校）」だとかっこが重なるため）
+   */
+  function placeLabelOf(childId: string) {
+    return (value: string | null | undefined) =>
+      value?.startsWith('addr:')
+        ? placesFor(childId)?.places.find((p) => p.value === value)?.label ?? null
+        : null
   }
 
   /** その日が施設のお休みなら、その予定名を返す */
@@ -806,8 +835,22 @@ export function UsageContactCalendar({
     setCancelTarget(null)
   }
 
+  /**
+   * 日付・まとめて申し込むのシートのスクロールする箱（同時に開くのは1つだけ）。
+   * お知らせ（送信しました・エラー）はシートのいちばん上に出るので、
+   * 送信ボタンを押したあとは上まで戻して見せる。戻さないと、
+   * 送れたのか送れなかったのかが分からない（2026-11-16 保護者からの問い合わせ）
+   */
+  const sheetScrollRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (toast) sheetScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+  }, [toast])
+
   function updateEntry(childId: string, patch: Partial<EntryState>) {
     setEntries((prev) => ({ ...prev, [childId]: { ...prev[childId], ...patch } }))
+    // 選び直したら、前に出たエラー（「お子さまを選択してください」など）は消す。
+    // 残っていると、直したのにまだ送れないように見えるため
+    setToast((t) => (t && !t.ok ? null : t))
   }
 
   /**
@@ -1368,7 +1411,8 @@ export function UsageContactCalendar({
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div className="absolute inset-0 bg-black/40" onClick={() => setBulkOpen(false)} />
           <div
-            className="relative bg-white rounded-t-3xl shadow-2xl max-h-[85vh] overflow-y-auto mx-auto w-full max-w-2xl"
+            ref={sheetScrollRef}
+            className="relative bg-white rounded-t-3xl shadow-2xl max-h-[85dvh] overflow-y-auto mx-auto w-full max-w-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex justify-center pt-3 pb-2">
@@ -1393,7 +1437,7 @@ export function UsageContactCalendar({
               </button>
             </div>
 
-            <div className="px-4 pt-3 pb-8 space-y-3">
+            <div className="px-4 pt-3 pb-[calc(4rem+env(safe-area-inset-bottom))] space-y-3">
               {toast && (
                 <div className={`rounded-2xl px-4 py-3 text-sm font-medium ${
                   toast.ok ? 'bg-green-50 text-green-700 border border-green-100' : 'bg-red-50 text-red-700 border border-red-100'
@@ -1521,7 +1565,8 @@ export function UsageContactCalendar({
         <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div className="absolute inset-0 bg-black/40" onClick={closeSheet} />
           <div
-            className="relative bg-white rounded-t-3xl shadow-2xl max-h-[85vh] overflow-y-auto mx-auto w-full max-w-2xl"
+            ref={sheetScrollRef}
+            className="relative bg-white rounded-t-3xl shadow-2xl max-h-[85dvh] overflow-y-auto mx-auto w-full max-w-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex justify-center pt-3 pb-2">
@@ -1541,7 +1586,7 @@ export function UsageContactCalendar({
               </button>
             </div>
 
-            <div className="px-4 pt-3 pb-8 space-y-3">
+            <div className="px-4 pt-3 pb-[calc(4rem+env(safe-area-inset-bottom))] space-y-3">
               {toast && (
                 <div className={`rounded-2xl px-4 py-3 text-sm font-medium ${
                   toast.ok ? 'bg-green-50 text-green-700 border border-green-100' : 'bg-red-50 text-red-700 border border-red-100'
@@ -1597,10 +1642,10 @@ export function UsageContactCalendar({
                                 ? '施設の予定では、この日は利用することになっています'
                                 : 'この日はすでに利用予定が入っています。変更がなければ連絡は不要です'}
                               {/* いまの予定の中身。時間を変えるときの「変更前」になる */}
-                              {describeScheduleDay(sched) && (
+                              {describeScheduleDay(sched, placeLabelOf(sched.child_id)) && (
                                 <>
                                   <br />
-                                  いまの予定：{describeScheduleDay(sched)}
+                                  いまの予定：{describeScheduleDay(sched, placeLabelOf(sched.child_id))}
                                 </>
                               )}
                             </>

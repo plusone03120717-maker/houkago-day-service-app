@@ -1,9 +1,11 @@
 'use client'
 
+import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Trash2, Check, Copy, CalendarClock, Car, ChevronDown, ChevronUp } from 'lucide-react'
 import { formatDate } from '@/lib/utils'
 import { addMinutes, TRANSPORT_TRAVEL_MINUTES } from '@/lib/transport-timing'
+import { morningPickupTimes, morningSegmentError } from '@/lib/daytime-morning'
 
 /** daily_attendance のうち送迎・日中一時に関わるカラム */
 export type TransportRow = {
@@ -32,6 +34,9 @@ export type TransportRow = {
   daytime_dropoff_arrival_time: string | null
   daytime_dropoff_driver_member_id: string | null
   daytime_dropoff_vehicle_id: string | null
+  /** 朝の日中一時（放デイの前・@/lib/daytime-morning）。読んでいない行では省略 */
+  daytime_morning_start_time?: string | null
+  daytime_morning_end_time?: string | null
 }
 
 /** 利用スケジュール（usage_plans）から解決した当日の初期値。定義は共通ライブラリ側にある */
@@ -61,6 +66,9 @@ export type TransportFields = {
   daytimeDropoffArrivalTime: string
   daytimeDropoffDriverId: string
   daytimeDropoffVehicleId: string
+  /** 朝の日中一時（放デイの前にもう1回使う分）。放デイ＋日中一時の日だけ。なければ空文字 */
+  daytimeMorningStartTime: string
+  daytimeMorningEndTime: string
 }
 
 export type StaffMember = { id: string; name: string }
@@ -102,7 +110,31 @@ export function initFields(a: TransportRow, defaultEnd: string): TransportFields
     daytimeDropoffArrivalTime: fmtTime(a.daytime_dropoff_arrival_time),
     daytimeDropoffDriverId: a.daytime_dropoff_driver_member_id ?? '',
     daytimeDropoffVehicleId: a.daytime_dropoff_vehicle_id ?? '',
+    daytimeMorningStartTime: fmtTime(a.daytime_morning_start_time),
+    daytimeMorningEndTime: fmtTime(a.daytime_morning_end_time),
   }
+}
+
+/** 朝の日中一時（放デイの前の分）が入っている入力か */
+export function hasMorningFields(f: Pick<TransportFields, 'basicService' | 'daytimeSupport' | 'daytimeMorningStartTime' | 'daytimeMorningEndTime'>): boolean {
+  return f.basicService && f.daytimeSupport && !!(f.daytimeMorningStartTime || f.daytimeMorningEndTime)
+}
+
+/**
+ * 朝の日中一時がある入力の間違い（保存を止める）。朝の分がない日は null。
+ * open は画面で「朝の日中一時を足す」を押して欄を開いているか（時刻がまだ空でも確かめる）
+ */
+export function morningFieldsError(f: TransportFields, open: boolean = hasMorningFields(f)): string | null {
+  if (!open || !f.basicService || !f.daytimeSupport) return null
+  const err = morningSegmentError(f.daytimeMorningStartTime, f.daytimeMorningEndTime, f.serviceStartTime, f.daytimeSupportStartTime)
+  if (err) return err
+  if (!f.daytimeSupportStartTime || !f.daytimeSupportEndTime) {
+    return '朝の日中一時があるときは、あとの日中一時の開始と終了も入れてください'
+  }
+  if (f.pickupDepartureTime || f.pickupArrivalTime) {
+    return '朝の日中一時がある日のお迎えは、日中一時の欄に入れます。放課後デイのお迎えを空にしてください'
+  }
+  return null
 }
 
 export function hasTransportData(f: TransportFields): boolean {
@@ -153,6 +185,31 @@ export function hasBlankTransport(f: TransportFields): boolean {
   const dropoffBlank =
     !f.dropoffDepartureTime && !f.dropoffArrivalTime && !f.dropoffDriverId && !f.dropoffVehicleId
   return pickupBlank || dropoffBlank
+}
+
+/** 2つの入力内容がすべての欄で同じか */
+export function sameTransportFields(a: TransportFields, b: TransportFields): boolean {
+  return (Object.keys(a) as (keyof TransportFields)[]).every((k) => a[k] === b[k])
+}
+
+/**
+ * 画面に出している内容が「予定から埋めたまま、まだ保存していない」状態か。
+ * base は記録そのままの欄、shown は予定で空いた欄を埋めて画面に出す欄。
+ *
+ * 予定で埋めた欄が1つもない（base と shown が同じ）なら、画面は記録のままなので false。
+ * 以前は「お迎えか帰りのどちらかが空」だけで true にしていたため、いつも行きだけ・帰りだけの子は、
+ * 保存したあとも「予定から自動入力（未保存）」と出つづけ、保存できていないように見えた（2026-11-19 スタッフから）。
+ */
+export function isSchedulePresetFields(base: TransportFields, shown: TransportFields): boolean {
+  if (sameTransportFields(base, shown)) return false
+  // 両方の日の帰りは日中一時の欄に入るので、放デイの帰りが空でも「未入力」ではない
+  if (base.daytimeSupport && (base.daytimeDropoffDepartureTime || base.daytimeDropoffArrivalTime)) {
+    if (isBlankFields(base)) return true
+    return !base.pickupDepartureTime && !base.pickupArrivalTime &&
+      !base.daytimePickupDepartureTime && !base.daytimePickupArrivalTime
+  }
+  // 送迎の欄だけを埋めた場合も「予定値を表示中」であることに変わりはない
+  return isBlankFields(base) || hasBlankTransport(base)
 }
 
 /**
@@ -238,6 +295,9 @@ export function buildTransportUpdate(f: TransportFields) {
     daytime_dropoff_arrival_time: f.daytimeSupport ? n(f.daytimeDropoffArrivalTime) : null,
     daytime_dropoff_driver_member_id: f.daytimeSupport ? (f.daytimeDropoffDriverId || null) : null,
     daytime_dropoff_vehicle_id: f.daytimeSupport ? (f.daytimeDropoffVehicleId || null) : null,
+    // 朝の日中一時は放デイ＋日中一時の日だけ。どちらかを外したら消す
+    daytime_morning_start_time: hasMorningFields(f) ? n(f.daytimeMorningStartTime) : null,
+    daytime_morning_end_time: hasMorningFields(f) ? n(f.daytimeMorningEndTime) : null,
   }
 }
 
@@ -342,6 +402,74 @@ export function TransportDaytimePanel({
   // 到着＝事業所に着いた時刻＝利用開始。お送りの出発＝事業所を出る時刻（送迎管理の時刻）、
   // 到着＝自宅などに着いた時刻。移動は TRANSPORT_TRAVEL_MINUTES（10分）とみて自動で埋める。
   // 保護者の利用連絡を承認したときも同じ形にしている（@/lib/transport-timing）
+
+  // 朝の日中一時（放デイの前の分）。足しただけで時刻が空のときも欄を出しておく
+  const [morningAdded, setMorningAdded] = useState(false)
+  const morningOpen = f.basicService && f.daytimeSupport && (morningAdded || hasMorningFields(f))
+  // 間違いがあるあいだは保存させない（朝の分が片方だけ・お迎えが放デイの欄に残る記録を作らない）
+  const morningError = morningFieldsError(f, morningOpen)
+
+  /**
+   * 朝の分を足す。放デイのお迎えが入っていて日中一時のお迎えが空なら、日中一時のお迎えへ移す
+   * （その日最初に来るのは朝の日中一時。放デイのお迎えが残ると送迎加算が二重になる）。
+   * 朝の開始は空（入れてもらう）、終了は放デイの開始にしておく。開始を入れるとお迎えの時刻もそろう
+   */
+  const addMorning = () => {
+    setMorningAdded(true)
+    const patch: Partial<TransportFields> = {
+      daytimeMorningStartTime: f.daytimeMorningStartTime,
+      daytimeMorningEndTime: f.daytimeMorningEndTime || f.serviceStartTime || '',
+    }
+    const basicPickup = !!(f.pickupDepartureTime || f.pickupArrivalTime || f.pickupDriverId || f.pickupVehicleId)
+    const daytimePickup = !!(f.daytimePickupDepartureTime || f.daytimePickupArrivalTime || f.daytimePickupDriverId || f.daytimePickupVehicleId)
+    if (basicPickup && !daytimePickup) {
+      Object.assign(patch, {
+        daytimePickupDepartureTime: f.pickupDepartureTime,
+        daytimePickupArrivalTime: f.pickupArrivalTime,
+        daytimePickupDriverId: f.pickupDriverId,
+        daytimePickupVehicleId: f.pickupVehicleId,
+        pickupDepartureTime: '',
+        pickupArrivalTime: '',
+        pickupDriverId: '',
+        pickupVehicleId: '',
+      })
+    }
+    onChange(patch)
+  }
+
+  /** 朝の分を外す。日中一時のお迎えは放デイのお迎えへ戻す（放デイのお迎えが空のとき） */
+  const removeMorning = () => {
+    setMorningAdded(false)
+    const patch: Partial<TransportFields> = { daytimeMorningStartTime: '', daytimeMorningEndTime: '' }
+    const basicPickup = !!(f.pickupDepartureTime || f.pickupArrivalTime || f.pickupDriverId || f.pickupVehicleId)
+    const daytimePickup = !!(f.daytimePickupDepartureTime || f.daytimePickupArrivalTime || f.daytimePickupDriverId || f.daytimePickupVehicleId)
+    if (daytimePickup && !basicPickup) {
+      // 時刻は放デイの開始に着く形に（実績の表から日中一時を外すときと同じ・@/lib/billing/daytime-add）
+      const back = f.serviceStartTime ? morningPickupTimes(f.serviceStartTime) : null
+      Object.assign(patch, {
+        pickupDepartureTime: back?.departure ?? f.daytimePickupDepartureTime,
+        pickupArrivalTime: back?.arrival ?? f.daytimePickupArrivalTime,
+        pickupDriverId: f.daytimePickupDriverId,
+        pickupVehicleId: f.daytimePickupVehicleId,
+        daytimePickupDepartureTime: '',
+        daytimePickupArrivalTime: '',
+        daytimePickupDriverId: '',
+        daytimePickupVehicleId: '',
+      })
+    }
+    onChange(patch)
+  }
+
+  /** 朝の開始を変えたら、日中一時のお迎え（＝朝のお迎え）の時刻もそろえる。お迎えがない日は作らない */
+  const handleMorningStartChange = (val: string) => {
+    const patch: Partial<TransportFields> = { daytimeMorningStartTime: val }
+    if (val && (f.daytimePickupDepartureTime || f.daytimePickupArrivalTime)) {
+      const t = morningPickupTimes(val)
+      patch.daytimePickupDepartureTime = t.departure
+      patch.daytimePickupArrivalTime = t.arrival
+    }
+    onChange(patch)
+  }
 
   /** 到着が空か、前の出発から自動で入れた値（出発＋10分）のままなら、出発に合わせて動かしてよい */
   const isAutoArrival = (arrival: string, departure: string) =>
@@ -568,6 +696,50 @@ export function TransportDaytimePanel({
               </div>
             </div>
 
+            {/* 朝の日中一時（放デイの前にもう1回使う日・@/lib/daytime-morning）。放デイも使う日だけ */}
+            {f.basicService && (
+              morningOpen ? (
+                <div className="rounded-lg border border-purple-100 bg-purple-50/40 p-2">
+                  <div className="flex items-center justify-between mb-2">
+                    <p className="text-xs font-semibold text-purple-700">朝の日中一時（放デイの前）</p>
+                    <button type="button" onClick={removeMorning} className="flex items-center gap-1 text-xs text-red-500 hover:text-red-700">
+                      <Trash2 className="h-3 w-3" />外す
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-xs text-gray-500 mb-1 block">開始</label>
+                      <input type="time" value={f.daytimeMorningStartTime}
+                        onChange={(e) => handleMorningStartChange(e.target.value)}
+                        className={inputClsPurple} />
+                    </div>
+                    <div>
+                      <label className="text-xs text-gray-500 mb-1 block">終了</label>
+                      <input type="time" value={f.daytimeMorningEndTime}
+                        onChange={(e) => onChange({ daytimeMorningEndTime: e.target.value })}
+                        className={inputClsPurple} />
+                    </div>
+                  </div>
+                  {morningError ? (
+                    <p className="text-xs text-red-600 mt-1">{morningError}</p>
+                  ) : (
+                    <p className="text-xs text-gray-400 mt-1">
+                      ※ 上の利用時間は放デイのあとの分。お迎えは下の「お迎え（日中一時）」に入れます（放デイのお迎えは付けません）
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={addMorning}
+                  className="text-xs font-medium text-purple-700 hover:underline"
+                  title="冬休みなど、放デイの前にも日中一時を使う日に朝の分を足します"
+                >
+                  ＋ 朝の日中一時を足す（放デイの前にも使う日）
+                </button>
+              )
+            )}
+
             {/* 日中一時 お迎え */}
             {renderTransportDirection(
               'お迎え（日中一時）', 'pickup',
@@ -599,7 +771,7 @@ export function TransportDaytimePanel({
 
       {/* 保存ボタン */}
       <div className="flex justify-end pt-1">
-        <Button size="sm" onClick={onSave} disabled={saving} className="px-6">
+        <Button size="sm" onClick={onSave} disabled={saving || !!morningError} className="px-6">
           {saved ? (
             <><Check className="h-3.5 w-3.5" />保存しました</>
           ) : saving ? '保存中...' : '保存'}

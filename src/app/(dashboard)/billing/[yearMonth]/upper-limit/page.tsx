@@ -184,6 +184,11 @@ export default async function UpperLimitPage({
     loadFaxSendContext(supabase, yearMonth, 'result'),
   ])
 
+  // 上限管理一覧表を jFax で送れた子（送信に失敗した記録だけの子は入れない）
+  const copayListSentIds = new Set(
+    copayListFax.history.filter((h) => h.status === 'sent').flatMap((h) => h.childIds),
+  )
+
   const selfForms: UpperLimitFormChild[] = []
   const otherGroups = new Map<string, { managerName: string; managerNumber: string; children: UpperLimitFormChild[] }>()
   const others: UpperLimitFormChild[] = []
@@ -228,6 +233,8 @@ export default async function UpperLimitPage({
           }
         : null,
       faxDraft: faxDrafts.get(c.childId) ?? null,
+      // 一覧表を送る相手がいる子（他事業所が管理）だけ判定する。ほかの子は「未入力」のまま
+      copayListSent: target && !target.isSelf ? copayListSentIds.has(c.childId) : undefined,
     }
     if (!target) {
       others.push(form)
@@ -247,7 +254,11 @@ export default async function UpperLimitPage({
 
   const groups = [...otherGroups.values()].sort((a, b) => a.managerName.localeCompare(b.managerName, 'ja'))
   const otherCount = groups.reduce((s, g) => s + g.children.length, 0)
-  const waitingCount = groups.reduce((s, g) => s + g.children.filter((c) => !c.saved).length, 0)
+  // 結果待ち＝一覧表を送って結果票を待っている子。まだ送っていない子は「未送信」に分けて数える
+  // 結果票の FAX がもう読み取られている子（手で FAX した子も含む）は、一覧表を送ってあるので結果待ちに数える
+  const unsavedOthers = groups.flatMap((g) => g.children.filter((c) => !c.saved))
+  const waitingCount = unsavedOthers.filter((c) => c.copayListSent || c.faxDraft?.result).length
+  const unsentCount = unsavedOthers.length - waitingCount
   const selfSavedIds = selfForms.filter((f) => f.saved?.isSelfManaged).map((f) => f.childId)
 
   return (
@@ -266,7 +277,8 @@ export default async function UpperLimitPage({
         <div>
           <h2 className="text-lg font-bold text-gray-900">
             他の事業所が上限管理（{otherCount}名
-            {waitingCount > 0 && <span className="text-amber-600">・結果待ち {waitingCount}名</span>}）
+            {waitingCount > 0 && <span className="text-amber-600">・結果待ち {waitingCount}名</span>}
+            {unsentCount > 0 && <span className="text-gray-500">・FAX 未送信 {unsentCount}名</span>}）
           </h2>
           <p className="text-xs text-gray-500 mt-0.5">
             ①「上限管理一覧表」を開いて「jFax で送る」（またはPDFにしてFAX）→ ② 戻ってきた結果票の額を入れて保存

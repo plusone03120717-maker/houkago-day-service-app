@@ -21,6 +21,8 @@ import {
 import { isDefaultParticipationChild, participatedNamesByAttendance, type ActivityParticipationRow } from './default-activities'
 import { loadUpperLimitBillingInfo, UPPER_LIMIT_ADDITION } from '@/lib/kokuhoren/upper-limit-targets'
 import { unitsByRate } from './units'
+import { sortBreakdownForStatement } from './breakdown-order'
+import { ABSENT_ADDITION_MONTHLY_LIMIT } from './absent-limit'
 
 type SupabaseLike = Awaited<ReturnType<typeof createClient>>
 
@@ -406,6 +408,8 @@ export async function aggregateUnitMonth(
     const missingAdditionValues = new Set<string>()
     const dayRecords: ServiceDayRecord[] = []
     let totalDays = 0
+    // 欠席時対応加算は月4回まで（./absent-limit）。日付の順に数え、5回目以降は付けない
+    const absentAdditionDates = new Set<string>()
     // 事業所加算・減算の計算に使う、基本報酬を算定できた日数と単位数
     let billableDays = 0
     let basicUnits = 0
@@ -462,6 +466,11 @@ export async function aggregateUnitMonth(
 
         const manual = dailyRecords.find((r) => r.date === date && r.service_item_id === item.id)
         if (!isItemChecked(item, day, manual)) continue
+        if (item.trigger_field === 'absent') {
+          // 1日1回まで（欠席加算の項目が重複していても二重に数えない）・月4回まで
+          if (absentAdditionDates.has(date) || absentAdditionDates.size >= ABSENT_ADDITION_MONTHLY_LIMIT) continue
+          absentAdditionDates.add(date)
+        }
 
         if (item.trigger_field === 'basic') checked.basic = true
         else if (item.trigger_field === 'absent') checked.absent = true
@@ -602,13 +611,19 @@ export async function aggregateUnitMonth(
       }
     }
 
-    const breakdown = Array.from(lines.values()).sort((a, b) => b.units - a.units)
+    // 基本報酬を先頭に、あとはサービスコードの順（@/lib/billing/breakdown-order）
+    const basicNames = serviceItems.filter((i) => i.trigger_field === 'basic').map((i) => i.name)
+    const breakdown = sortBreakdownForStatement(
+      Array.from(lines.values()),
+      (l) => basicNames.some((n) => l.name.startsWith(n)),
+    )
     const totalUnits = breakdown.reduce((s, l) => s + l.units, 0)
 
     // 基本報酬の代表コード（明細書の日数情報・集計情報レコードで使うサービス種類の判定に使う）
-    const basicNames = serviceItems.filter((i) => i.trigger_field === 'basic').map((i) => i.name)
-    const basicLine = breakdown.find((l) => basicNames.some((n) => l.name.startsWith(n)))
-    const serviceCode = basicLine?.code ?? breakdown[0]?.code ?? null
+    // 並びをコード順にしても、代表は今までどおり単位数が最大の行から選ぶ（算定1と算定2がある子で代表が変わらないように）
+    const byUnits = [...breakdown].sort((a, b) => b.units - a.units)
+    const basicLine = byUnits.find((l) => basicNames.some((n) => l.name.startsWith(n)))
+    const serviceCode = basicLine?.code ?? byUnits[0]?.code ?? null
 
     const cert = certByChild.get(childId) ?? null
     const copayLimit = cert?.copay_limit ?? 0

@@ -330,9 +330,18 @@ export function InvoiceMonthView({
                           {child.daytimeDays.map((d) => (
                             <span
                               key={d.date}
-                              className="rounded border border-purple-100 bg-purple-50 px-1.5 py-0.5 text-xs text-purple-800"
+                              className={`rounded border px-1.5 py-0.5 text-xs text-purple-800 ${
+                                d.twoSegments ? 'border-purple-400 bg-purple-100' : 'border-purple-100 bg-purple-50'
+                              }`}
+                              title={d.twoSegments
+                                ? `日中一時を2回使った日（合計 ${Math.floor(d.minutes / 60)}時間${d.minutes % 60 ? `${d.minutes % 60}分` : ''}）`
+                                : undefined}
                             >
                               {parseInt(d.date.slice(5, 7))}/{parseInt(d.date.slice(8, 10))}{' '}
+                              {/* 朝の日中一時（放デイの前の分）がある日は、2回分を並べて「2回」の印を付ける */}
+                              {d.twoSegments && d.morningStartTime && d.morningEndTime
+                                ? <><b className="font-semibold">2回</b> {d.morningStartTime}〜{d.morningEndTime}・</>
+                                : null}
                               {d.startTime && d.endTime ? `${d.startTime}〜${d.endTime}` : '時刻未入力'}{' '}
                               {d.unitCount > 0 ? `${d.unitCount}単位` : ''}
                               {d.pickup && ' 往'}

@@ -39,6 +39,13 @@ const sections: Array<{ href: string; icon: typeof Building2; label: string; des
     description: '毎月1日の朝に前月分を集計し、要確認を LINE で受け取る請求担当を選ぶ',
   },
   {
+    href: '/settings/contact-notice',
+    money: true,
+    icon: Send,
+    label: '利用連絡の LINE お知らせ',
+    description: '保護者の利用連絡をスタッフ LINE で受け取り、そこから承認できるスタッフを選ぶ',
+  },
+  {
     href: '/settings/partner-offices',
     money: true,
     icon: Printer,

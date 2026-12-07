@@ -287,6 +287,37 @@ for (const [kind, type, idxs] of zeroSpots) {
 if (zeroMiss.length > 0) fail.push(`0を送るべき欄が空欄: ${[...new Set(zeroMiss)].join(', ')}`)
 else pass.push('算定しない金額欄は 0（空欄ではない）')
 
+// 減算の行（マイナス）も明細情報レコードに出て、合計が給付単位数と合うか（2026-12-04 修正）
+{
+  const dedChild: ChildBillingInput = {
+    ...children[0],
+    childName: '検証 減算', childNameKana: 'ケンショウ ゲンサン',
+    certificateNumber: '1942330399',
+    totalDays: 10, totalUnits: 5870 + 540 - 59,
+    breakdown: [
+      { code: '631111', unitCount: 587, count: 10, units: 5870 }, // 基本報酬
+      { code: '636240', unitCount: 54, count: 10, units: 540 },   // 送迎加算
+      { code: '638111', unitCount: -59, count: 1, units: -59 },  // 身体拘束廃止未実施減算（1%）
+    ],
+  }
+  const dedResult = buildKokuhorenCsv(
+    { facilityNumber: '1310000001', regionCode: '23', unitPrice: 11.2 },
+    '202607',
+    [dedChild],
+  )
+  const dedText = Encoding.convert(Array.from(dedResult.bytes!), { to: 'UNICODE', from: 'SJIS', type: 'string' }) as string
+  const dedRows = dedText.split(/\r?\n/).filter((l) => l.startsWith('2,')).map((l) => l.split(',').slice(2))
+  const d03 = dedRows.filter((f) => f[0] === 'K122' && f[1] === '03')
+  const d04 = dedRows.find((f) => f[0] === 'K122' && f[1] === '04')!
+  const minus = d03.find((f) => f[6] === '638111')
+  const sum03 = d03.reduce((s, f) => s + parseInt(f[9]), 0)
+  if (!minus) fail.push('減算の行が明細情報レコードに出ていない')
+  else if (minus[7] !== '-59' || minus[8] !== '1' || minus[9] !== '-59') fail.push(`減算の行の値が違う: ${minus.slice(6, 10).join(',')}`)
+  else if (sum03 !== 6351 || d04[9] !== '6351') fail.push(`明細情報の合計(${sum03})と給付単位数(${d04[9]})が 6351 で合わない`)
+  else if (dedResult.warnings.some((w) => w.includes('一致しません'))) fail.push('減算ありで合計不一致の警告が出ている')
+  else pass.push('減算の行（マイナス）も明細情報レコードに出て、合計が給付単位数と合う')
+}
+
 console.log('=== 検証結果 ===')
 pass.forEach((p) => console.log('  ✓', p))
 if (result.warnings.length > 0) {

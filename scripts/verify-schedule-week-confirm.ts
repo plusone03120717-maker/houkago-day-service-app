@@ -17,6 +17,7 @@ import {
   weekDates,
   weekLabel,
   weekStartOf,
+  withDatesCaughtUp,
 } from '../src/lib/schedule-week-confirm'
 
 let passed = 0
@@ -122,10 +123,52 @@ check('知らせたあとで予定ができた児童は「まだ」＋知らせ�
   assert.deepEqual(s.changedSinceNotice, ['2026-11-16', '2026-11-18'])
 })
 
-check('保護者に見せる1行', () => {
-  assert.equal(dayLine(day('2026-11-18')), '11/18（水） 14:30〜17:30')
+check('保護者に見せる1行（送迎の区分ごと）', () => {
+  // 行き帰りの送迎：お迎えの時刻（利用開始の10分前）とお送りの出発
+  assert.equal(dayLine(day('2026-11-18')), '11/18（水） お迎え 14:20（学校）／お送り 17:30 出発')
+  // 予定にお迎えの時刻があればそれを使う
+  assert.equal(dayLine(day('2026-11-18', { pickup_time: '14:15:00' })), '11/18（水） お迎え 14:15（学校）／お送り 17:30 出発')
+  assert.equal(
+    dayLine(day('2026-11-18', { transport_type: 'pickup_only', pickup_place: 'home' })),
+    '11/18（水） お迎え 14:20（ご自宅）〜17:30 まで'
+  )
+  assert.equal(dayLine(day('2026-11-18', { transport_type: 'dropoff_only' })), '11/18（水） 14:30 から／お送り 17:30 出発')
+  // 送迎なし：保護者が送り迎えするので利用時間のまま
+  assert.equal(dayLine(day('2026-11-18', { transport_type: 'none', pickup_time: '14:20' })), '11/18（水） 14:30〜17:30')
+  assert.equal(dayLine(day('2026-11-18', { transport_type: null })), '11/18（水） 14:30〜17:30')
   assert.equal(dayLine(day('2026-11-19', { kind: 'absent' })), '11/19（木） お休み')
   assert.equal(dayLine(day('2026-11-20', { service_start_time: null, service_end_time: null })), '11/20（金）')
+  assert.equal(
+    dayLine(day('2026-11-20', { service_start_time: null, service_end_time: null, transport_type: 'none' })),
+    '11/20（金）'
+  )
+})
+
+check('お迎えの時刻だけが変わっても「変更後まだ」', () => {
+  const now = buildWeekSnapshots([day('2026-11-16'), day('2026-11-18', { pickup_time: '14:10' })], '2026-11-16').get('a')!
+  const s = childWeekState({ current: now, notified: true, noticeSnapshot: base, confirmSnapshot: base, today })
+  assert.equal(s.status, 'changed')
+  assert.deepEqual(s.changedSinceConfirm, ['2026-11-18'])
+})
+
+check('送迎なしの日は、使わないお迎えの時刻が変わっても変更にしない', () => {
+  const before = buildWeekSnapshots([day('2026-11-18', { transport_type: 'none' })], '2026-11-16').get('a')!
+  const now = buildWeekSnapshots([day('2026-11-18', { transport_type: 'none', pickup_time: '14:10' })], '2026-11-16').get('a')!
+  assert.deepEqual(changedDates(before, now, today), [])
+})
+
+check('お迎えの時刻を足す前の確認（古い要約）は「変更後まだ」に戻さない', () => {
+  // 11/17 より前の要約は6つまで（お迎えの時刻が無い）
+  const legacy = Object.fromEntries(
+    Object.entries(base).map(([d, sig]) => [d, sig.split('|').slice(0, 6).join('|')])
+  )
+  const s = childWeekState({ current: base, notified: true, noticeSnapshot: legacy, confirmSnapshot: legacy, today })
+  assert.equal(s.status, 'confirmed')
+  // 古い要約でも、利用時間が変われば今までどおり「変更後まだ」
+  const now = buildWeekSnapshots([day('2026-11-16'), day('2026-11-18', { service_end_time: '18:00' })], '2026-11-16').get('a')!
+  assert.deepEqual(changedDates(legacy, now, today), ['2026-11-18'])
+  // お休みの日は今までどおり
+  assert.deepEqual(changedDates({ '2026-11-18': 'absent' }, { '2026-11-18': 'absent' }, today), [])
 })
 
 check('当日の違いは見ない（出席を付けても変わったことにしない）', () => {
@@ -154,6 +197,56 @@ check('保護者には「変更を知らせる」を押すまで変更を出さ�
   )
   assert.equal(after.status, 'changed')
   assert.deepEqual(after.changedSinceConfirm, ['2026-11-18'])
+})
+
+check('「送らない」：変わった日だけ記録を追いつかせると、知らせていない変更が消えて「確認ずみ」', () => {
+  const now = buildWeekSnapshots([day('2026-11-16'), day('2026-11-18', { service_end_time: '18:00' })], '2026-11-16').get('a')!
+  const before = childWeekState({ current: now, notified: true, noticeSnapshot: base, confirmSnapshot: base, today })
+  assert.deepEqual(before.changedSinceNotice, ['2026-11-18'])
+  const notice = withDatesCaughtUp(base, now, before.changedSinceNotice)
+  const confirm = withDatesCaughtUp(base, now, before.changedSinceNotice)
+  assert.deepEqual(notice, now)
+  // 元の記録は書きかえない
+  assert.notDeepEqual(base, now)
+  const after = childWeekState({ current: now, notified: true, noticeSnapshot: notice, confirmSnapshot: confirm, today })
+  assert.equal(after.status, 'confirmed')
+  assert.deepEqual(after.changedSinceNotice, [])
+  // まだ確認していない保護者は「まだ」のまま、知らせていない変更だけが消える
+  const waiting = childWeekState({ current: now, notified: true, noticeSnapshot: notice, confirmSnapshot: undefined, today })
+  assert.equal(waiting.status, 'waiting')
+  assert.deepEqual(waiting.changedSinceNotice, [])
+})
+
+check('「送らない」：もう知らせてある日（確認待ち）はそのまま残す', () => {
+  // 11/18 の変更は知らせずみ（保護者の確認待ち）。そのあと 11/20 を足して「送らない」
+  const notified = buildWeekSnapshots([day('2026-11-16'), day('2026-11-18', { service_end_time: '18:00' })], '2026-11-16').get('a')!
+  const now = buildWeekSnapshots(
+    [day('2026-11-16'), day('2026-11-18', { service_end_time: '18:00' }), day('2026-11-20')],
+    '2026-11-16'
+  ).get('a')!
+  const before = childWeekState({ current: now, notified: true, noticeSnapshot: notified, confirmSnapshot: base, today })
+  assert.deepEqual(before.changedSinceNotice, ['2026-11-20'])
+  const notice = withDatesCaughtUp(notified, now, before.changedSinceNotice)
+  const confirm = withDatesCaughtUp(base, now, before.changedSinceNotice)
+  const after = childWeekState({ current: now, notified: true, noticeSnapshot: notice, confirmSnapshot: confirm, today })
+  assert.equal(after.status, 'changed')
+  assert.deepEqual(after.changedSinceConfirm, ['2026-11-18'])
+  assert.deepEqual(after.changedSinceNotice, [])
+  // 保護者の画面に出る変わった日も 11/18 だけ
+  const parent = parentWeekState(after, {
+    noticeSnapshot: notice, confirmSnapshot: confirm,
+    lastNotifiedAt: '2026-11-14T08:00:00Z', confirmedAt: '2026-11-13T09:00:00Z', today,
+  })
+  assert.deepEqual(parent.changedSinceConfirm, ['2026-11-18'])
+})
+
+check('「送らない」：なくなった日は記録からも消す（予定がすべてなくなれば一覧から消える）', () => {
+  const before = childWeekState({ current: {}, notified: true, noticeSnapshot: base, confirmSnapshot: base, today })
+  assert.deepEqual(before.changedSinceNotice, ['2026-11-16', '2026-11-18'])
+  const notice = withDatesCaughtUp(base, {}, before.changedSinceNotice)
+  assert.deepEqual(notice, {})
+  const after = childWeekState({ current: {}, notified: true, noticeSnapshot: notice, confirmSnapshot: notice, today })
+  assert.equal(after.status, 'no_plan')
 })
 
 console.log(`\nすべて通りました（${passed}件）`)
