@@ -208,11 +208,12 @@ export function CertificateForm({ childId, initial }: Props) {
             onChange={(e) => setCopayExempt(e.target.checked)}
             className="h-4 w-4 rounded border-gray-300"
           />
-          無償化・軽減等で利用者負担が生じない
+          就学前の無償化の対象（利用者負担が生じない）
         </label>
         <p className="text-xs text-gray-400 mt-1">
-          チェックすると、国保連請求の上限月額調整と決定利用者負担額を0円で出力します
-          （負担上限月額は受給者証どおりのまま）
+          チェックすると、国保連請求の利用者負担額②・上限月額調整・決定利用者負担額を0円で出力します
+          （負担上限月額と1割相当額は受給者証・実績どおりのまま）。
+          多子軽減など、無償化でない軽減の児童にはチェックしないでください（国保連で返戻になります）
         </p>
       </div>
 
