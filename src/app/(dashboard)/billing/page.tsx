@@ -270,7 +270,8 @@ export default async function BillingPage({
                       .sort((a, b) => {
                         const ka = a.children?.name_kana ?? a.children?.name ?? ''
                         const kb = b.children?.name_kana ?? b.children?.name ?? ''
-                        return ka.localeCompare(kb, 'ja')
+                        // ふりがなが同じときも順が毎回変わらないように id で決める（児童のページの前後ボタンと同じ順）
+                        return ka.localeCompare(kb, 'ja') || (a.children?.id ?? '').localeCompare(b.children?.id ?? '')
                       })
                       .map((cu) => {
                         const child = cu.children!
