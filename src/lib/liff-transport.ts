@@ -1,5 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { fetchScheduleDefaults, type ScheduleDefaults } from '@/lib/schedule-defaults'
+import {
+  resolveScheduleDefaults,
+  type OverrideRow as ScheduleOverrideRow,
+  type PlanRow as SchedulePlanRow,
+  type ReservationRow as ScheduleReservationRow,
+  type ScheduleDefaults,
+} from '@/lib/schedule-defaults'
 import { unitChildKey, loadAttendanceBoardData } from '@/lib/attendance-board-data'
 import { unitCourseOf, type UnitCourse } from '@/lib/unit-course'
 import { buildNoTransport, type LiffNoTransportChild } from '@/lib/liff-no-transport'
@@ -56,9 +62,7 @@ export async function loadLiffTransport(
   const unitIds = units.map((u) => u.id)
   if (unitIds.length === 0) return { trips: [], noTransport: [] }
 
-  // fetchScheduleDefaults・loadAttendanceBoardData はサーバー用クライアントの型で書かれているが、
-  // 使うのは select と rpc だけ
-  const defaultsClient = adminClient as unknown as Parameters<typeof fetchScheduleDefaults>[0]
+  // loadAttendanceBoardData はサーバー用クライアントの型で書かれているが、使うのは select と rpc だけ
   const boardClient = adminClient as unknown as Parameters<typeof loadAttendanceBoardData>[0]
   const courseByUnit = new Map(units.map((u) => [u.id, unitCourseOf(u.name)]))
 
@@ -68,7 +72,6 @@ export async function loadLiffTransport(
     { data: reservationsRaw },
     { data: vehiclesRaw },
     { data: staffRaw },
-    defaultsList,
     boardDataList,
   ] = await Promise.all([
     adminClient.from('transport_schedules').select(TRANSPORT_SCHEDULE_SELECT).in('unit_id', unitIds).eq('date', date),
@@ -81,8 +84,8 @@ export async function loadLiffTransport(
       .in('status', ['confirmed', 'reserved']),
     adminClient.from('transport_vehicles').select('id, name'),
     adminClient.from('staff_members').select('id, name'),
-    Promise.all(unitIds.map((id) => fetchScheduleDefaults(defaultsClient, id, date))),
-    // その日に来る児童（出席管理と同じ顔ぶれ）。送迎なしの子を拾うのに使う
+    // その日に来る児童（出席管理と同じ顔ぶれ）と計画・曜日別設定・特定日上書きを一括取得。
+    // scheduleDefaults もこの結果から組み立てることで、ユニットごとの重複クエリを省く。
     Promise.all(unitIds.map((id) => loadAttendanceBoardData(boardClient, id, date))),
   ])
 
@@ -90,10 +93,32 @@ export async function loadLiffTransport(
     throw new Error(`送迎の取得に失敗しました: ${(schedulesError ?? attendanceError)?.message}`)
   }
 
+  const todayDow = new Date(date).getDay()
+  type BoardPlan = SchedulePlanRow & {
+    start_date: string
+    end_date: string | null
+    day_of_week: number[] | null
+  }
+  type BoardReservation = ScheduleReservationRow & { status?: string }
   const scheduleDefaults: Record<string, ScheduleDefaults> = {}
-  defaultsList.forEach((defaults, i) => {
+  boardDataList.forEach((boardData, i) => {
+    const unitId = unitIds[i]
+    const todayPlans = (boardData.plans as unknown as BoardPlan[]).filter((p) => {
+      if (p.start_date > date) return false
+      if (p.end_date !== null && p.end_date < date) return false
+      return (p.day_of_week ?? []).includes(todayDow)
+    })
+    const activeReservations = (boardData.reservations as unknown as BoardReservation[]).filter(
+      (r) => r.status === 'confirmed' || r.status === 'reserved',
+    )
+    const defaults = resolveScheduleDefaults(
+      todayPlans,
+      boardData.daySettings as unknown as ScheduleOverrideRow[],
+      boardData.overrides as unknown as ScheduleOverrideRow[],
+      activeReservations,
+    )
     for (const [childId, v] of Object.entries(defaults)) {
-      scheduleDefaults[unitChildKey(unitIds[i], childId)] = v
+      scheduleDefaults[unitChildKey(unitId, childId)] = v
     }
   })
 

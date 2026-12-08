@@ -71,76 +71,159 @@ export async function deleteAndRecreateTransportSchedules(unitId: string, date: 
   await autoCreateTransportSchedules(unitId, date)
 }
 
-export async function autoCreateTransportSchedules(unitId: string, date: string) {
+export type AutoCreatePrefetched = {
+  plans: unknown[]
+  reservations: unknown[]
+  attendances: unknown[]
+  existingSchedules: unknown[]
+  daySettings: unknown[]
+  dateOverrides: unknown[]
+}
+
+export async function autoCreateTransportSchedules(
+  unitId: string,
+  date: string,
+  prefetched?: AutoCreatePrefetched
+): Promise<boolean> {
   const supabase = await createClient()
   const todayDow = new Date(date).getDay()
 
-  // 利用計画・個別予約・出席記録・既存スケジュールは互いに独立しているため並列取得
-  // （既存スケジュールは後段のループで insert 失敗→再select の往復を避けるため先読みする）
-  const [
-    { data: plansRaw },
-    { data: reservationsRaw },
-    { data: attendancesRaw },
-    { data: existingSchedulesRaw },
-  ] = await Promise.all([
-    // 利用計画から今日の対象児童を取得（送迎設定・時間も含む）
-    supabase
-      .from('usage_plans')
-      .select('id, child_id, start_date, pickup_time, dropoff_time, transport_type, pickup_location_type, dropoff_location_type, children(id, name, postal_code, address, school_id, schools(id, name, latitude, longitude))')
-      .eq('unit_id', unitId)
-      .eq('is_active', true)
-      .lte('start_date', date)
-      .or(`end_date.is.null,end_date.gte.${date}`)
-      .contains('day_of_week', [todayDow]),
-    // 個別予約からも取得（重複は後でマージ）
-    supabase
-      .from('usage_reservations')
-      .select('child_id, pickup_time, dropoff_time, transport_type, pickup_location_type, dropoff_location_type, pickup_address_id, dropoff_address_id, children(id, name, postal_code, address, school_id, schools(id, name, latitude, longitude))')
-      .eq('unit_id', unitId)
-      .eq('date', date)
-      .in('status', ['confirmed', 'reserved']),
-    // 当日の出席記録。出席カレンダーや出席管理から直接足された児童は
-    // 利用計画にも予約にも現れないため、ここからも送迎の対象を拾う。
-    supabase
-      .from('daily_attendance')
-      .select(
-        'child_id, status, pickup_type, pickup_departure_time, pickup_arrival_time, ' +
-        'dropoff_departure_time, dropoff_arrival_time, ' +
-        'daytime_pickup_departure_time, daytime_pickup_arrival_time, ' +
-        'daytime_dropoff_departure_time, daytime_dropoff_arrival_time, ' +
-        'pickup_driver_member_id, dropoff_driver_member_id, ' +
-        'daytime_pickup_driver_member_id, daytime_dropoff_driver_member_id, ' +
-        'children(id, name, postal_code, address, school_id, schools(id, name, latitude, longitude))'
-      )
-      .eq('unit_id', unitId)
-      .eq('date', date)
-      .neq('status', 'absent'),
-    // 当日の既存スケジュール（明細の児童IDまで含めて1回で取得）
-    supabase
-      .from('transport_schedules')
-      .select('id, direction, departure_time, transport_details(child_id)')
-      .eq('unit_id', unitId)
-      .eq('date', date),
-  ])
+  type PlanRawRow = {
+    id: string
+    child_id: string | null
+    start_date: string
+    pickup_time: string | null
+    dropoff_time: string | null
+    transport_type: string | null
+    pickup_location_type: string | null
+    dropoff_location_type: string | null
+    children: unknown
+  }
+  type ReservationRawRow = {
+    child_id: string | null
+    pickup_time: string | null
+    dropoff_time: string | null
+    transport_type: string | null
+    pickup_location_type: string | null
+    dropoff_location_type: string | null
+    pickup_address_id: string | null
+    dropoff_address_id: string | null
+    children: unknown
+  }
 
-  // 曜日別設定・特定日上書きを取得
-  const planIds = (plansRaw ?? []).map((p) => p.id).filter(Boolean)
-  const [{ data: daySettingsRaw }, { data: dateOverridesRaw }] = await Promise.all([
-    planIds.length > 0
-      ? supabase
-          .from('usage_plan_day_settings')
-          .select('plan_id, day_of_week, transport_type, pickup_location_type, dropoff_location_type, pickup_time, dropoff_time')
-          .in('plan_id', planIds)
-          .eq('day_of_week', todayDow)
-      : { data: [] },
-    planIds.length > 0
-      ? supabase
-          .from('usage_plan_date_overrides')
-          .select('plan_id, date, transport_type, pickup_location_type, dropoff_location_type, pickup_time, dropoff_time, service_start_time, service_end_time, is_cancelled')
-          .in('plan_id', planIds)
-          .eq('date', date)
-      : { data: [] },
-  ])
+  // 利用計画・個別予約・出席記録・既存スケジュールは互いに独立しているため並列取得。
+  // 送迎管理ページから既に取得済みのデータが渡された場合はそのまま使い、重複読込を避ける。
+  let plansRaw: PlanRawRow[]
+  let reservationsRaw: ReservationRawRow[]
+  let attendancesRaw: Record<string, unknown>[]
+  let existingSchedulesRaw: unknown[]
+  let daySettingsRaw: Record<string, unknown>[]
+  let dateOverridesRaw: Record<string, unknown>[]
+
+  if (prefetched) {
+    plansRaw = prefetched.plans as PlanRawRow[]
+    reservationsRaw = prefetched.reservations as ReservationRawRow[]
+    attendancesRaw = prefetched.attendances as Record<string, unknown>[]
+    existingSchedulesRaw = prefetched.existingSchedules
+    daySettingsRaw = prefetched.daySettings as Record<string, unknown>[]
+    dateOverridesRaw = prefetched.dateOverrides as Record<string, unknown>[]
+  } else {
+    const [
+      { data: fetchedPlans },
+      { data: fetchedReservations },
+      { data: fetchedAttendances },
+      { data: fetchedSchedules },
+    ] = await Promise.all([
+      // 利用計画から今日の対象児童を取得（送迎設定・時間も含む）
+      supabase
+        .from('usage_plans')
+        .select('id, child_id, start_date, pickup_time, dropoff_time, transport_type, pickup_location_type, dropoff_location_type, children(id, name, postal_code, address, school_id, schools(id, name, latitude, longitude))')
+        .eq('unit_id', unitId)
+        .eq('is_active', true)
+        .lte('start_date', date)
+        .or(`end_date.is.null,end_date.gte.${date}`)
+        .contains('day_of_week', [todayDow]),
+      // 個別予約からも取得（重複は後でマージ）
+      supabase
+        .from('usage_reservations')
+        .select('child_id, pickup_time, dropoff_time, transport_type, pickup_location_type, dropoff_location_type, pickup_address_id, dropoff_address_id, children(id, name, postal_code, address, school_id, schools(id, name, latitude, longitude))')
+        .eq('unit_id', unitId)
+        .eq('date', date)
+        .in('status', ['confirmed', 'reserved']),
+      // 当日の出席記録。出席カレンダーや出席管理から直接足された児童は
+      // 利用計画にも予約にも現れないため、ここからも送迎の対象を拾う。
+      supabase
+        .from('daily_attendance')
+        .select(
+          'child_id, status, pickup_type, pickup_departure_time, pickup_arrival_time, ' +
+          'dropoff_departure_time, dropoff_arrival_time, ' +
+          'daytime_pickup_departure_time, daytime_pickup_arrival_time, ' +
+          'daytime_dropoff_departure_time, daytime_dropoff_arrival_time, ' +
+          'pickup_driver_member_id, dropoff_driver_member_id, ' +
+          'daytime_pickup_driver_member_id, daytime_dropoff_driver_member_id, ' +
+          'children(id, name, postal_code, address, school_id, schools(id, name, latitude, longitude))'
+        )
+        .eq('unit_id', unitId)
+        .eq('date', date)
+        .neq('status', 'absent'),
+      // 当日の既存スケジュール（明細の児童IDまで含めて1回で取得）
+      supabase
+        .from('transport_schedules')
+        .select('id, direction, departure_time, transport_details(child_id)')
+        .eq('unit_id', unitId)
+        .eq('date', date),
+    ])
+
+    plansRaw = (fetchedPlans ?? []) as unknown as PlanRawRow[]
+    reservationsRaw = (fetchedReservations ?? []) as unknown as ReservationRawRow[]
+    attendancesRaw = (fetchedAttendances ?? []) as unknown as Record<string, unknown>[]
+    existingSchedulesRaw = (fetchedSchedules ?? []) as unknown[]
+
+    // 曜日別設定・特定日上書きを取得
+    const planIds = plansRaw.map((p) => p.id as string).filter(Boolean)
+    const [{ data: fetchedDaySettings }, { data: fetchedDateOverrides }] = await Promise.all([
+      planIds.length > 0
+        ? supabase
+            .from('usage_plan_day_settings')
+            .select('plan_id, day_of_week, transport_type, pickup_location_type, dropoff_location_type, pickup_time, dropoff_time')
+            .in('plan_id', planIds)
+            .eq('day_of_week', todayDow)
+        : { data: [] },
+      planIds.length > 0
+        ? supabase
+            .from('usage_plan_date_overrides')
+            .select('plan_id, date, transport_type, pickup_location_type, dropoff_location_type, pickup_time, dropoff_time, service_start_time, service_end_time, is_cancelled')
+            .in('plan_id', planIds)
+            .eq('date', date)
+        : { data: [] },
+    ])
+    daySettingsRaw = (fetchedDaySettings ?? []) as unknown as Record<string, unknown>[]
+    dateOverridesRaw = (fetchedDateOverrides ?? []) as unknown as Record<string, unknown>[]
+  }
+
+  // 既存スケジュールに配置済みの児童を先に集計しておく。
+  // すでに便へ載っている児童については、後段の補助クエリ（住所・別曜日プランの時刻補完等）を省ける。
+  type ExistingSchedule = {
+    id: string
+    direction: string
+    departure_time: string | null
+    transport_details: { child_id: string }[]
+  }
+  /** TIME 型は 'HH:MM:SS' で返るが 'HH:MM' の可能性もあるため先頭5文字で揃える */
+  const slotKey = (direction: string, time: string | null) =>
+    `${direction}|${(time ?? '').slice(0, 5)}`
+
+  const scheduleBySlot = new Map<string, ExistingSchedule>()
+  const placedByDirection = new Map<string, Set<string>>()
+  for (const s of (existingSchedulesRaw ?? []) as unknown as ExistingSchedule[]) {
+    const details = s.transport_details ?? []
+    scheduleBySlot.set(slotKey(s.direction, s.departure_time), { ...s, transport_details: details })
+    let placed = placedByDirection.get(s.direction)
+    if (!placed) placedByDirection.set(s.direction, (placed = new Set()))
+    for (const d of details) placed.add(d.child_id)
+  }
+  const alreadyInPickup = placedByDirection.get('pickup') ?? new Set<string>()
+  const alreadyInDropoff = placedByDirection.get('dropoff') ?? new Set<string>()
 
   // plan_id → 曜日別設定のマップ
   const daySettingsMap = new Map<string, {
@@ -341,7 +424,11 @@ export async function autoCreateTransportSchedules(unitId: string, date: string)
   }
 
   const attendanceOnly = attendances.filter(
-    (a) => a.child_id && a.children && !childrenMap.has(a.child_id)
+    (a) =>
+      a.child_id &&
+      a.children &&
+      !childrenMap.has(a.child_id) &&
+      !(alreadyInPickup.has(a.child_id) && alreadyInDropoff.has(a.child_id))
   )
 
   if (attendanceOnly.length > 0) {
@@ -424,10 +511,29 @@ export async function autoCreateTransportSchedules(unitId: string, date: string)
     }
   }
 
-  if (childrenMap.size === 0) return
+  if (childrenMap.size === 0) return false
 
-  // 指定された登録住所（祖父母宅など）の住所文字列を引く
-  const addressIds = [...new Set([...pickupAddressIdMap.values(), ...dropoffAddressIdMap.values()])]
+  // すでに必要な方向すべてに配置済みの児童だけなら、補助クエリも書き込みも不要
+  const hasAnyUnplaced = [...childrenMap.keys()].some((id) => {
+    const type = transportTypeMap.get(id) ?? 'both'
+    if (type === 'none') return false
+    const needPickup = (type === 'both' || type === 'pickup_only') && !alreadyInPickup.has(id)
+    const needDropoff = (type === 'both' || type === 'dropoff_only') && !alreadyInDropoff.has(id)
+    return needPickup || needDropoff
+  })
+  if (!hasAnyUnplaced) return false
+
+  // 指定された登録住所（祖父母宅など）の住所文字列を引く（未配置の方向がある児童の分だけ）
+  const addressIds = [
+    ...new Set([
+      ...[...pickupAddressIdMap.entries()]
+        .filter(([childId]) => !alreadyInPickup.has(childId))
+        .map(([, addrId]) => addrId),
+      ...[...dropoffAddressIdMap.entries()]
+        .filter(([childId]) => !alreadyInDropoff.has(childId))
+        .map(([, addrId]) => addrId),
+    ]),
+  ]
   const addressById = new Map<string, string>()
   if (addressIds.length > 0) {
     const { data: addressRows } = await supabase
@@ -440,12 +546,12 @@ export async function autoCreateTransportSchedules(unitId: string, date: string)
   }
 
   // 時間がまだnullの児童に対して、同ユニット内の曜日不問の計画から時間を補完
-  // （transport_type='none'の児童は送迎不要のためスキップ）
+  // （transport_type='none' の児童や、すでに配置済みの方向はスキップ）
   const nullTimeChildIds = [...childrenMap.keys()].filter((id) => {
     const type = transportTypeMap.get(id) ?? 'both'
     if (type === 'none') return false
-    const needPickup = type === 'both' || type === 'pickup_only'
-    const needDropoff = type === 'both' || type === 'dropoff_only'
+    const needPickup = (type === 'both' || type === 'pickup_only') && !alreadyInPickup.has(id)
+    const needDropoff = (type === 'both' || type === 'dropoff_only') && !alreadyInDropoff.has(id)
     return (needPickup && pickupTimeMap.get(id) === null) ||
            (needDropoff && dropoffTimeMap.get(id) === null)
   })
@@ -579,33 +685,8 @@ export async function autoCreateTransportSchedules(unitId: string, date: string)
   }
 
   // ── スケジュール作成 ──
-  // 既存スケジュールは冒頭で1回だけ取得済み。
-  // 以前は「insert して 23505 で失敗したら select し直す」を時間スロットごとに
-  // 直列で繰り返していたため、既に生成済みの日でも往復が十数回発生していた。
-  type ExistingSchedule = {
-    id: string
-    direction: string
-    departure_time: string | null
-    transport_details: { child_id: string }[]
-  }
-  /** TIME 型は 'HH:MM:SS' で返るが 'HH:MM' の可能性もあるため先頭5文字で揃える */
-  const slotKey = (direction: string, time: string | null) =>
-    `${direction}|${(time ?? '').slice(0, 5)}`
-
-  // スケジュール（＝便）は unit_id + date + direction + departure_time で一意。
-  // 方向ごとに1件だと決めつけると、時間帯が複数ある日に
-  // 「最初の時間帯の児童しか登録されない」ため、必ず時刻まで含めて引き当てる。
-  const scheduleBySlot = new Map<string, ExistingSchedule>()
-  // 同じ方向で既にどこかの便に載っている児童は二重に載せない
-  // （手動で別の便へ移した児童や、予定時刻が変わった児童が複製されるのを防ぐ）
-  const placedByDirection = new Map<string, Set<string>>()
-  for (const s of (existingSchedulesRaw ?? []) as unknown as ExistingSchedule[]) {
-    const details = s.transport_details ?? []
-    scheduleBySlot.set(slotKey(s.direction, s.departure_time), { ...s, transport_details: details })
-    let placed = placedByDirection.get(s.direction)
-    if (!placed) placedByDirection.set(s.direction, (placed = new Set()))
-    for (const d of details) placed.add(d.child_id)
-  }
+  // 既存スケジュールと配置済み児童（scheduleBySlot / placedByDirection）は冒頭で集計済み。
+  let didMutate = false
 
   for (const direction of ['pickup', 'dropoff'] as const) {
     const slotsMap = direction === 'pickup' ? pickupSlots : dropoffSlots
@@ -655,6 +736,7 @@ export async function autoCreateTransportSchedules(unitId: string, date: string)
           existing = { ...r, transport_details: r.transport_details ?? [] }
         } else {
           existing = { id: schedule.id, direction, departure_time: slot, transport_details: [] }
+          didMutate = true
         }
         scheduleBySlot.set(key, existing)
         for (const d of existing.transport_details) placed.add(d.child_id)
@@ -678,8 +760,11 @@ export async function autoCreateTransportSchedules(unitId: string, date: string)
       )
       for (const c of toInsert) placed.add(c.child_id)
       sched.transport_details.push(...toInsert.map((c) => ({ child_id: c.child_id })))
+      didMutate = true
     }
   }
+
+  return didMutate
 }
 
 // =====================================================

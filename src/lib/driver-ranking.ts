@@ -49,6 +49,14 @@ export type DriverRanking = {
   regularDriverIds: string[]
 }
 
+/** キャッシュ保存用に JSON 化できる集計結果（当日の記録は含まない） */
+export type DriverRankingSnapshot = {
+  bySlot: Record<string, Record<string, number>>
+  byChild: Record<string, Record<string, number>>
+  all: Record<string, number>
+  regularDriverIds: string[]
+}
+
 /** 名前のボタンを出す人を決める期間と回数 */
 const REGULAR_DAYS = 30
 const REGULAR_MIN_TIMES = 2
@@ -69,21 +77,36 @@ function add(map: Map<string, Tally>, key: string, driverId: string, w: number) 
   t.set(driverId, (t.get(driverId) ?? 0) + w)
 }
 
-function shares(t: Tally | undefined, weight: number, out: Map<string, number>) {
+function sharesFromRecord(t: Record<string, number> | undefined, weight: number, out: Map<string, number>) {
   if (!t) return
   let total = 0
-  for (const v of t.values()) total += v
-  for (const [id, v] of t) out.set(id, (out.get(id) ?? 0) + (weight * v) / (total + SMOOTHING))
+  for (const v of Object.values(t)) total += v
+  for (const [id, v] of Object.entries(t)) out.set(id, (out.get(id) ?? 0) + (weight * v) / (total + SMOOTHING))
+}
+
+/** 集計済みスナップショットから DriverRanking を復元する（キャッシュ利用時に使う） */
+export function buildDriverRanking(snapshot: DriverRankingSnapshot): DriverRanking {
+  return {
+    scoresFor(childId, slot) {
+      const out = new Map<string, number>()
+      sharesFromRecord(snapshot.bySlot[`${childId}|${slot}`], WEIGHT_SAME_SLOT, out)
+      sharesFromRecord(snapshot.byChild[childId], WEIGHT_SAME_CHILD, out)
+      sharesFromRecord(snapshot.all, WEIGHT_ALL, out)
+      return Object.fromEntries(out)
+    },
+    regularDriverIds: snapshot.regularDriverIds,
+  }
 }
 
 /**
- * `date` より前の送迎記録から点数表を作る。当日の記録は使わない
- * （選んだ直後に並びが入れ替わると、続けて選ぶときに迷うため）。
+ * `date` より前の送迎記録を集計し、キャッシュ可能なスナップショットとして返す。
+ * `throwOnError: true` のときは取得失敗を throw する（エラー結果をキャッシュしないため）。
  */
-export async function fetchDriverRanking(
+export async function fetchDriverRankingSnapshot(
   supabase: SupabaseServerClient,
-  date: string
-): Promise<DriverRanking> {
+  date: string,
+  options?: { throwOnError?: boolean }
+): Promise<DriverRankingSnapshot> {
   const cols = Object.values(SLOT_COLUMNS)
   const PAGE = 1000
   const page = (from: number, withCount: boolean) =>
@@ -103,6 +126,7 @@ export async function fetchDriverRanking(
   const rows: Record<string, string | null>[] = []
   const first = await page(0, true)
   if (first.error) {
+    if (options?.throwOnError) throw first.error
     // 並び順の補助なので、取れなくても画面は通常の名前順で動かす
     console.error('[driver-ranking] 送迎記録の取得に失敗しました', first.error)
   } else {
@@ -113,6 +137,7 @@ export async function fetchDriverRanking(
     )
     for (const r of rest) {
       if (r.error) {
+        if (options?.throwOnError) throw r.error
         console.error('[driver-ranking] 送迎記録の取得に失敗しました', r.error)
         break
       }
@@ -139,16 +164,29 @@ export async function fetchDriverRanking(
     }
   }
 
+  const mapOfMapsToRecord = (m: Map<string, Tally>): Record<string, Record<string, number>> => {
+    const out: Record<string, Record<string, number>> = {}
+    for (const [k, v] of m) out[k] = Object.fromEntries(v)
+    return out
+  }
+
   return {
-    scoresFor(childId, slot) {
-      const out = new Map<string, number>()
-      shares(bySlot.get(`${childId}|${slot}`), WEIGHT_SAME_SLOT, out)
-      shares(byChild.get(childId), WEIGHT_SAME_CHILD, out)
-      shares(all, WEIGHT_ALL, out)
-      return Object.fromEntries(out)
-    },
+    bySlot: mapOfMapsToRecord(bySlot),
+    byChild: mapOfMapsToRecord(byChild),
+    all: Object.fromEntries(all),
     regularDriverIds: [...recent].filter(([, n]) => n >= REGULAR_MIN_TIMES).map(([id]) => id),
   }
+}
+
+/**
+ * `date` より前の送迎記録から点数表を作る。当日の記録は使わない
+ * （選んだ直後に並びが入れ替わると、続けて選ぶときに迷うため）。
+ */
+export async function fetchDriverRanking(
+  supabase: SupabaseServerClient,
+  date: string
+): Promise<DriverRanking> {
+  return buildDriverRanking(await fetchDriverRankingSnapshot(supabase, date))
 }
 
 /**
