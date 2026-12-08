@@ -13,6 +13,7 @@ import type { Unit, PrevAttendanceRow } from '@/components/attendance/attendance
 import type { ScheduleDefaults } from '@/lib/schedule-defaults'
 import { defaultSwitchTime, loadHolidayChecker } from '@/lib/daytime-switch'
 import { loadDayParentConfirmations, type DayParentConfirm } from '@/lib/schedule-week-confirm-db'
+import { compareUnitNames } from '@/lib/unit-order'
 
 export default async function AttendancePage({
   searchParams,
@@ -59,10 +60,13 @@ export default async function AttendancePage({
     })
   }
 
-  // 「すべて」表示はユニット（放デイ・児発など）で分けず、全員を名前順に並べる
+  // 「すべて」表示は、ユニットの順（プラスワン1 → プラスワン2 → 児童発達支援・@/lib/unit-order）、
+  // その中を名前順に並べる（2026-12-08 スタッフの要望。前は全員を名前順にしていた）
   const reservations = boards.flatMap((b) => b.board.reservations)
   if (showAllUnits) {
+    const unitNameById = new Map(units.map((u) => [u.id, u.name]))
     reservations.sort((a, b) =>
+      compareUnitNames(unitNameById.get(a.unit_id), unitNameById.get(b.unit_id)) ||
       (a.children?.name_kana ?? a.children?.name ?? '').localeCompare(b.children?.name_kana ?? b.children?.name ?? '', 'ja'),
     )
   }

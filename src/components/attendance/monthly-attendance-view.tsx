@@ -10,6 +10,7 @@ import { buildUsageRoster, eachDate } from '@/lib/usage-roster'
 import { ALL_UNITS } from '@/lib/attendance-board-data'
 import { morningSegmentOf } from '@/lib/daytime-morning'
 import type { Unit } from './attendance-board'
+import { compareUnitNames } from '@/lib/unit-order'
 
 const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土']
 
@@ -275,9 +276,15 @@ export function MonthlyAttendanceView({
       })
     }
   }
+  // 「すべて」表示は、ユニットの順（プラスワン1 → プラスワン2 → 児童発達支援・@/lib/unit-order）で分けてから、
+  // その中を開始時刻 → 名前の順に並べる（2026-12-08 スタッフの要望）
+  const unitNameOf = (unitId: string | null) => (unitId ? units.find((u) => u.id === unitId)?.name : undefined)
   for (const day of dayMap.values()) {
     day.entries.sort(
-      (a, b) => a.sortKey.localeCompare(b.sortKey) || a.name.localeCompare(b.name, 'ja')
+      (a, b) =>
+        (isAllUnits ? compareUnitNames(unitNameOf(a.unitId), unitNameOf(b.unitId)) : 0) ||
+        a.sortKey.localeCompare(b.sortKey) ||
+        a.name.localeCompare(b.name, 'ja')
     )
   }
 
