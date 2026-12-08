@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "verify:kokuhoren-resubmit": "tsx scripts/verify-kokuhoren-resubmit.ts",
     "verify:kokuhoren": "tsx scripts/verify-kokuhoren-csv.ts",
     "verify:service-record": "tsx scripts/verify-service-record-csv.ts",
     "verify:billing": "tsx scripts/verify-billing-categories.ts",

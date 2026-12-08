@@ -75,11 +75,71 @@ function emptyRecord(size: number): string[] {
   return new Array(size).fill('')
 }
 
+/** 前の月の訂正分として一緒に載せる実績記録票（build.ts の KokuhorenSection と同じ考え方） */
+export type ServiceRecordSection = {
+  serviceYearMonth: string
+  children: ServiceRecordChild[]
+}
+
 export function buildServiceRecordCsv(
   facility: { facilityNumber: string },
   serviceYearMonth: string,
   children: ServiceRecordChild[],
+  /** 一緒に載せる前の月の訂正分（2026-12-08 スタッフの要望） */
+  extraSections: ServiceRecordSection[] = [],
 ): ServiceRecordResult {
+  const fileName = `${EXCHANGE_ID}${serviceYearMonth.slice(2, 6)}.CSV`
+  const errors: string[] = []
+  const warnings: string[] = []
+  const rows: string[][] = []
+
+  const sections = [...extraSections].sort((a, b) => a.serviceYearMonth.localeCompare(b.serviceYearMonth))
+  for (const sec of sections) {
+    const label = `（${sec.serviceYearMonth.slice(0, 4)}年${Number(sec.serviceYearMonth.slice(4, 6))}月分の訂正）`
+    if (!(sec.serviceYearMonth < serviceYearMonth)) {
+      errors.push(`${label}このCSVの月（${serviceYearMonth}）より前の月ではありません`)
+      continue
+    }
+    const r = buildServiceRecordRows(facility, sec.serviceYearMonth, sec.children)
+    errors.push(...r.errors.map((e) => `${label}${e}`))
+    warnings.push(...r.warnings.map((w) => `${label}${w}`))
+    rows.push(...r.rows)
+  }
+  // 「訂正分だけ」を出すときは、今月の分を空にして渡す
+  if (children.length > 0 || sections.length === 0) {
+    const main = buildServiceRecordRows(facility, serviceYearMonth, children)
+    errors.push(...main.errors)
+    warnings.push(...main.warnings)
+    rows.push(...main.rows)
+  }
+
+  if (errors.length > 0) {
+    return { errors, warnings, fileName, bytes: null }
+  }
+  if (rows.length === 0) {
+    return { errors: ['出力できる実績がありません'], warnings, fileName, bytes: null }
+  }
+
+  // 処理対象年月 = サービス提供月の翌月
+  const y = parseInt(serviceYearMonth.slice(0, 4))
+  const m = parseInt(serviceYearMonth.slice(4, 6))
+  const processYearMonth = m === 12 ? `${y + 1}01` : `${y}${String(m + 1).padStart(2, '0')}`
+
+  const content = buildFile(rows, {
+    dataKind: DATA_KIND,
+    facilityNumber: facility.facilityNumber,
+    processYearMonth,
+  })
+
+  return { errors, warnings, fileName, bytes: toShiftJis(content) }
+}
+
+/** 1か月分（サービス提供年月1つ）の実績記録票のレコードを作る */
+function buildServiceRecordRows(
+  facility: { facilityNumber: string },
+  serviceYearMonth: string,
+  children: ServiceRecordChild[],
+): { errors: string[]; warnings: string[]; rows: string[][] } {
   const errors: string[] = []
   const warnings: string[] = []
 
@@ -112,9 +172,8 @@ export function buildServiceRecordCsv(
     }
   }
 
-  const fileName = `${EXCHANGE_ID}${serviceYearMonth.slice(2, 6)}.CSV`
   if (errors.length > 0) {
-    return { errors, warnings, fileName, bytes: null }
+    return { errors, warnings, rows: [] }
   }
 
   const ym = serviceYearMonth
@@ -190,20 +249,5 @@ export function buildServiceRecordCsv(
     }
   }
 
-  if (rows.length === 0) {
-    return { errors: ['出力できる実績がありません'], warnings, fileName, bytes: null }
-  }
-
-  // 処理対象年月 = サービス提供月の翌月
-  const y = parseInt(ym.slice(0, 4))
-  const m = parseInt(ym.slice(4, 6))
-  const processYearMonth = m === 12 ? `${y + 1}01` : `${y}${String(m + 1).padStart(2, '0')}`
-
-  const content = buildFile(rows, {
-    dataKind: DATA_KIND,
-    facilityNumber: fac,
-    processYearMonth,
-  })
-
-  return { errors, warnings, fileName, bytes: toShiftJis(content) }
+  return { errors, warnings, rows }
 }
