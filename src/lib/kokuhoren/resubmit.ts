@@ -10,15 +10,6 @@ import type { BillingScope } from './scope'
 
 type SupabaseLike = Awaited<ReturnType<typeof createClient>>
 
-export type ResubmitTarget = {
-  /** 訂正する前の月（サービス提供年月 YYYYMM） */
-  yearMonth: string
-  /** その月の、印のついた請求明細がある billing_monthly.id */
-  billingMonthlyIds: string[]
-  /** 載せる児童 */
-  childIds: Set<string>
-}
-
 export type ResubmitRow = {
   detailId: string
   childId: string
@@ -26,6 +17,8 @@ export type ResubmitRow = {
   yearMonth: string
   unitId: string
   billingMonthlyId: string
+  /** 請求明細の利用日数（実績記録票と食い違っていないかの確認用） */
+  totalDays: number
 }
 
 /** この CSV（scope の事業所・月）に一緒に載せる、前の月の訂正分を読む */
@@ -36,7 +29,7 @@ export async function loadResubmitRows(
   if (scope.unitIds.length === 0) return { rows: [], error: null }
   const { data, error } = await supabase
     .from('billing_details')
-    .select('id, child_id, billing_monthly_id, billing_monthly!inner(year_month, unit_id), children(name)')
+    .select('id, child_id, total_days, billing_monthly_id, billing_monthly!inner(year_month, unit_id), children(name)')
     .eq('resubmit_year_month', scope.yearMonth)
     .in('billing_monthly.unit_id', scope.unitIds)
   if (error) return { rows: [], error: `前の月の訂正分が読めませんでした: ${error.message}` }
@@ -44,6 +37,7 @@ export async function loadResubmitRows(
     id: string
     child_id: string
     billing_monthly_id: string
+    total_days: number | null
     billing_monthly: { year_month: string; unit_id: string } | null
     children: { name: string } | null
   }>)
@@ -55,27 +49,46 @@ export async function loadResubmitRows(
       yearMonth: r.billing_monthly!.year_month,
       unitId: r.billing_monthly!.unit_id,
       billingMonthlyId: r.billing_monthly_id,
+      totalDays: r.total_days ?? 0,
     }))
   return { rows, error: null }
 }
 
-/** 印のついた分を月ごとにまとめる（古い月から） */
-export async function loadResubmitTargets(
-  supabase: SupabaseLike,
-  scope: Pick<BillingScope, 'yearMonth' | 'unitIds'>,
-): Promise<{ targets: ResubmitTarget[]; rows: ResubmitRow[]; error: string | null }> {
-  const { rows, error } = await loadResubmitRows(supabase, scope)
-  if (error) return { targets: [], rows, error }
-  const byMonth = new Map<string, ResubmitTarget>()
+/** 訂正分を載せたCSVを出した日時を残す（児童のページに「出力済み」と出す） */
+export async function markResubmitExported(supabase: SupabaseLike, rows: ResubmitRow[]): Promise<void> {
+  if (rows.length === 0) return
+  await supabase
+    .from('billing_details')
+    .update({ resubmit_exported_at: new Date().toISOString() })
+    .in('id', rows.map((r) => r.detailId))
+}
+
+/** 印のついた分を、請求明細のある月の請求（billing_monthly）ごとにまとめる */
+export function groupByMonthly(rows: ResubmitRow[]): Array<{ yearMonth: string; billingMonthlyId: string; rows: ResubmitRow[] }> {
+  const map = new Map<string, { yearMonth: string; billingMonthlyId: string; rows: ResubmitRow[] }>()
   for (const r of rows) {
-    const t = byMonth.get(r.yearMonth) ?? { yearMonth: r.yearMonth, billingMonthlyIds: [], childIds: new Set<string>() }
-    t.childIds.add(r.childId)
-    // 印のついた請求明細の月の請求だけを読む（同じ児童の別のユニットの明細までは載せない）
-    if (!t.billingMonthlyIds.includes(r.billingMonthlyId)) t.billingMonthlyIds.push(r.billingMonthlyId)
-    byMonth.set(r.yearMonth, t)
+    const g = map.get(r.billingMonthlyId) ?? { yearMonth: r.yearMonth, billingMonthlyId: r.billingMonthlyId, rows: [] }
+    g.rows.push(r)
+    map.set(r.billingMonthlyId, g)
   }
-  const targets = [...byMonth.values()].sort((a, b) => a.yearMonth.localeCompare(b.yearMonth))
-  return { targets, rows, error: null }
+  return [...map.values()].sort((a, b) => a.yearMonth.localeCompare(b.yearMonth))
+}
+
+/** 今月の分に、後の月のCSVに載せる印がついた児童（両方送ると二重請求になる） */
+export async function findMarkedInMainMonth(
+  supabase: SupabaseLike,
+  billingMonthlyIds: string[],
+): Promise<string[]> {
+  if (billingMonthlyIds.length === 0) return []
+  const { data } = await supabase
+    .from('billing_details')
+    .select('resubmit_year_month, children(name)')
+    .in('billing_monthly_id', billingMonthlyIds)
+    .not('resubmit_year_month', 'is', null)
+  return ((data ?? []) as unknown as Array<{ resubmit_year_month: string; children: { name: string } | null }>).map(
+    (r) =>
+      `${r.children?.name ?? ''}さんのこの月の分には「${r.resubmit_year_month.slice(0, 4)}年${Number(r.resubmit_year_month.slice(4, 6))}月分のCSVに一緒に載せる」印がついています。両方を送ると二重の請求になります`,
+  )
 }
 
 /** 「10月分の訂正：山田さん・佐藤さん」のような知らせ */

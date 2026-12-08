@@ -120,16 +120,16 @@ export default async function BillingChildPage({
   }
 
   // billing_details を自動作成（なければ insert、あれば既存を使用）
-  let billingDetail: { id: string; is_confirmed: boolean; resubmit_year_month: string | null } | null = null
+  let billingDetail: { id: string; is_confirmed: boolean; resubmit_year_month: string | null; resubmit_exported_at: string | null } | null = null
   if (billingMonthlyId) {
     const { data: existingDetail } = await supabase
       .from('billing_details')
-      .select('id, is_confirmed, resubmit_year_month')
+      .select('id, is_confirmed, resubmit_year_month, resubmit_exported_at')
       .eq('billing_monthly_id', billingMonthlyId)
       .eq('child_id', childId)
       .maybeSingle()
     if (existingDetail) {
-      billingDetail = existingDetail as { id: string; is_confirmed: boolean; resubmit_year_month: string | null }
+      billingDetail = existingDetail as { id: string; is_confirmed: boolean; resubmit_year_month: string | null; resubmit_exported_at: string | null }
     } else {
       const { data: newDetail } = await supabase
         .from('billing_details')
@@ -144,9 +144,9 @@ export default async function BillingChildPage({
           service_code: null,
           errors: [],
         })
-        .select('id, is_confirmed, resubmit_year_month')
+        .select('id, is_confirmed, resubmit_year_month, resubmit_exported_at')
         .maybeSingle()
-      billingDetail = newDetail as { id: string; is_confirmed: boolean; resubmit_year_month: string | null } | null
+      billingDetail = newDetail as { id: string; is_confirmed: boolean; resubmit_year_month: string | null; resubmit_exported_at: string | null } | null
     }
   }
 
@@ -167,14 +167,27 @@ export default async function BillingChildPage({
     const d = new Date(Number(ym.slice(0, 4)), Number(ym.slice(4, 6)) - 1 + diff, 1)
     return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}`
   }
-  const thisMonth = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`
+  // 日本時間の今月（サーバーは UTC で動くため、毎月1日の朝に先月と取り違えないように）
+  const jstNow = new Date(now.getTime() + 9 * 60 * 60 * 1000)
+  const thisMonth = `${jstNow.getUTCFullYear()}${String(jstNow.getUTCMonth() + 1).padStart(2, '0')}`
   const lastMonth = shiftMonth(thisMonth, -1)
   const canResubmit = !!billingDetail && yearMonthCompact < thisMonth
     && (yearMonthCompact < lastMonth || monthlyStatus === 'exported' || !!billingDetail.resubmit_year_month)
-  // 載せる先の候補：先月から訂正する月の翌月まで（新しい順）。先月の分を直すときは今月
+  // 載せる先の候補：今月から訂正する月の翌月まで（新しい順）。CSV を出し終えた月には印をつけて知らせる
   const resubmitOptions: string[] = []
-  for (let ym = lastMonth; ym > yearMonthCompact; ym = shiftMonth(ym, -1)) resubmitOptions.push(ym)
-  if (resubmitOptions.length === 0) resubmitOptions.push(thisMonth)
+  for (let ym = thisMonth; ym > yearMonthCompact; ym = shiftMonth(ym, -1)) resubmitOptions.push(ym)
+  const { data: optionMonthlies } = canResubmit && resubmitOptions.length > 0
+    ? await supabase
+        .from('billing_monthly')
+        .select('year_month, status')
+        .eq('unit_id', selectedUnitId)
+        .in('year_month', resubmitOptions)
+    : { data: [] }
+  const exportedMonths = ((optionMonthlies ?? []) as { year_month: string; status: string | null }[])
+    .filter((m) => m.status === 'exported')
+    .map((m) => m.year_month)
+  // はじめに選ぶのは、まだCSVを出していない月のうち古いほう（ふつうは先月）
+  const defaultResubmit = [...resubmitOptions].reverse().find((ym) => !exportedMonths.includes(ym)) ?? resubmitOptions[0]
 
   // サービス項目マスタ（上の Promise.all で取得済み）
   let serviceItems = (serviceItemsLookup.data ?? []) as ServiceItem[]
@@ -274,7 +287,10 @@ export default async function BillingChildPage({
           billingDetailId={billingDetail.id}
           yearMonth={yearMonthCompact}
           options={resubmitOptions}
+          exportedMonths={exportedMonths}
+          defaultOption={defaultResubmit}
           initialValue={billingDetail.resubmit_year_month}
+          exportedAt={billingDetail.resubmit_exported_at}
         />
       )}
 

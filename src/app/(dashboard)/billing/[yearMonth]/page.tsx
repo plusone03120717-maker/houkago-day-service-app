@@ -374,7 +374,12 @@ export default async function BillingDetailPage({
                     </ul>
                     <p className="text-amber-800/80">
                       やめるときは、その児童のその月の請求ページで「載せるのをやめる」を押してください。
+                      この月の分をもう送ってあるときは、下の「訂正分だけ」のCSVを出してください（全部を出し直して送ると二重の請求になります）。
                     </p>
+                    <div className="space-y-2 pt-1">
+                      <KokuhorenExportButton billingMonthlyId={billing.id} onlyResubmit />
+                      <KokuhorenExportButton billingMonthlyId={billing.id} kind="service_record" onlyResubmit />
+                    </div>
                   </div>
                 )}
                 <KokuhorenExportButton billingMonthlyId={billing.id} />

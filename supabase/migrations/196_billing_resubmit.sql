@@ -14,3 +14,7 @@ ALTER TABLE billing_details
 CREATE INDEX IF NOT EXISTS billing_details_resubmit_year_month_idx
   ON billing_details (resubmit_year_month)
   WHERE resubmit_year_month IS NOT NULL;
+
+-- その訂正分を載せたCSVを最後に出した日時（出したかどうかを児童のページに出すため）
+ALTER TABLE billing_details
+  ADD COLUMN IF NOT EXISTS resubmit_exported_at timestamptz;

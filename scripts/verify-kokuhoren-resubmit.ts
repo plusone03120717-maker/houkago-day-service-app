@@ -72,7 +72,7 @@ check('前の月の分のエラーには、何月分の訂正かが付く', () =
 
 const day = (date: string) => ({
   date, serviceFormType: 1 as const, startTime: '14:00', endTime: '17:00', hours: 3,
-  transportPickup: true, transportDropoff: true, absent: false, extensionLevel: 0, specializedSupport: false,
+  transportPickup: true, transportDropoff: true, absent: false, extensionLevel: 0 as const, specializedSupport: false,
 })
 const srChild = (name: string, cert: string, dates: string[]): ServiceRecordChild => ({
   childName: name, certificateNumber: cert, municipalityCode: '194233', formTypeCode: '0501', days: dates.map(day),
@@ -92,6 +92,21 @@ check('実績記録票も、前の月の分をその月のまま先に載せる'
   const plainData = lines(plain.bytes!).filter((f) => f[0] === '2').map((f) => f.slice(2).map(unq))
   assert.deepEqual(data.slice(2), plainData)
   assert.equal(sr.fileName, plain.fileName)
+})
+
+check('訂正分だけを出せる（今月の分をもう送ってあるとき）', () => {
+  const only = buildKokuhorenCsv(facility, '202611', [], [{ serviceYearMonth: '202610', children: octFix }])
+  assert.ok(only.bytes, only.errors.join('\n'))
+  const all = lines(only.bytes!)
+  assert.equal(unq(all[0][9]), '202612')
+  const yms = all.filter((f) => f[0] === '2').map((f) => unq(f[4]))
+  assert.ok(yms.length > 0 && yms.every((ym) => ym === '202610'))
+  const sr = buildServiceRecordCsv({ facilityNumber: '1310000001' }, '202611', [], [
+    { serviceYearMonth: '202610', children: [srChild('十月 訂正', '1942330393', ['2026-10-07'])] },
+  ])
+  assert.ok(sr.bytes, sr.errors.join('\n'))
+  // 今月の分も訂正分もないときは、今までどおりエラー
+  assert.equal(buildKokuhorenCsv(facility, '202611', []).bytes, null)
 })
 
 console.log(`\n${passed} 件すべて合格`)

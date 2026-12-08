@@ -286,10 +286,13 @@ export function buildKokuhorenCsv(
     warnings.push(...r.warnings.map((w) => `${label}${w}`))
     rows.push(...r.rows)
   }
-  const main = buildKokuhorenRows(facility, serviceYearMonth, childrenInput)
-  errors.push(...main.errors)
-  warnings.push(...main.warnings)
-  rows.push(...main.rows)
+  // 「訂正分だけ」を出すとき（今月の分はもう送ってある）は、今月の分を空にして渡す
+  if (childrenInput.length > 0 || sections.length === 0) {
+    const main = buildKokuhorenRows(facility, serviceYearMonth, childrenInput)
+    errors.push(...main.errors)
+    warnings.push(...main.warnings)
+    rows.push(...main.rows)
+  }
 
   if (errors.length > 0) {
     return { errors, warnings, fileName, bytes: null }

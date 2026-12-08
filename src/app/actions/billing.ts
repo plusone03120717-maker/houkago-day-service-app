@@ -144,23 +144,31 @@ export async function setBillingResubmit(
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { error: 'ログインが切れています' }
-  if (resubmitYearMonth !== null && !/^\d{6}$/.test(resubmitYearMonth)) {
-    return { error: '月の形が正しくありません' }
+  if (resubmitYearMonth !== null) {
+    const mm = Number(resubmitYearMonth.slice(4, 6))
+    if (!/^\d{6}$/.test(resubmitYearMonth) || mm < 1 || mm > 12) return { error: '月の形が正しくありません' }
+    // 載せる先は今月まで（日本時間）
+    const jst = new Date(Date.now() + 9 * 60 * 60 * 1000)
+    const thisMonth = `${jst.getUTCFullYear()}${String(jst.getUTCMonth() + 1).padStart(2, '0')}`
+    if (resubmitYearMonth > thisMonth) return { error: '載せる先は今月までの月を選んでください' }
   }
   if (resubmitYearMonth !== null) {
     // 載せる先は、訂正する月より後の月だけ
     const { data: detail } = await supabase
       .from('billing_details')
-      .select('billing_monthly(year_month)')
+      .select('billing_monthly(year_month, units(is_billing_target))')
       .eq('id', billingDetailId)
       .maybeSingle()
-    const ym = (detail?.billing_monthly as unknown as { year_month: string } | null)?.year_month
+    const monthly = detail?.billing_monthly as unknown as
+      { year_month: string; units: { is_billing_target: boolean } | null } | null
+    const ym = monthly?.year_month
     if (!ym) return { error: '請求明細が見つかりません' }
+    if (!monthly?.units?.is_billing_target) return { error: 'このユニットは国保連請求の対象外です' }
     if (!(resubmitYearMonth > ym)) return { error: '載せる先は、訂正する月より後の月を選んでください' }
   }
   const { error } = await supabase
     .from('billing_details')
-    .update({ resubmit_year_month: resubmitYearMonth })
+    .update({ resubmit_year_month: resubmitYearMonth, resubmit_exported_at: null })
     .eq('id', billingDetailId)
   if (error) return { error: error.message }
   revalidatePath('/billing', 'layout')

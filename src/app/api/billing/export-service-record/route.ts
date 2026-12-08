@@ -84,20 +84,38 @@ export async function GET(request: NextRequest) {
   }
 
   // 前の月の訂正分（国保連取込用CSVと同じ印）。その月の出席実績から作り、前の月のサービス提供年月のまま載せる
+  const onlyResubmit = searchParams.get('onlyResubmit') === '1'
   const resubmit = await loadResubmitRows(supabase, scope)
   if (resubmit.error) {
     return NextResponse.json({ errors: [resubmit.error], warnings }, { status: 422 })
   }
+  if (onlyResubmit && resubmit.rows.length === 0) {
+    return NextResponse.json({ errors: ['一緒に載せる前の月の訂正分がありません'], warnings: [] }, { status: 422 })
+  }
+  const resubmitErrors: string[] = []
   const extraSections: ServiceRecordSection[] = []
   for (const ym of [...new Set(resubmit.rows.map((r) => r.yearMonth))].sort()) {
     const rowsOfMonth = resubmit.rows.filter((r) => r.yearMonth === ym)
     const label = `（${ym.slice(0, 4)}年${Number(ym.slice(4, 6))}月分の訂正）`
     const pastChildren: ServiceRecordChild[] = []
     for (const unitId of [...new Set(rowsOfMonth.map((r) => r.unitId))]) {
-      const wanted = new Set(rowsOfMonth.filter((r) => r.unitId === unitId).map((r) => r.childId))
+      const marked = rowsOfMonth.filter((r) => r.unitId === unitId)
+      const wanted = new Set(marked.map((r) => r.childId))
       const result = await aggregateUnitMonth(supabase, unitId, ym)
       if (result.fatal) {
         return NextResponse.json({ errors: [`${label}${result.fatal}`], warnings }, { status: 422 })
+      }
+      for (const r of marked) {
+        const agg = result.children.find((c) => c.childId === r.childId)
+        if (!agg) {
+          resubmitErrors.push(`${label}${r.childName}さんのこの月の実績が見つかりません`)
+          continue
+        }
+        // 明細書（保存してある請求明細）と実績記録票（今の出席実績）が食い違うと返戻になる
+        const attended = agg.days.filter((d) => !d.absent).length
+        if (attended !== r.totalDays) {
+          warnings.push(`${label}${r.childName}さん：請求明細の利用日数（${r.totalDays}日）と出席実績（${attended}日）が違います。その月の請求ページで再集計してから出してください`)
+        }
       }
       const formTypeCode: FormTypeCode =
         serviceTypeByUnit.get(unitId) === 'development_support' ? '0301' : '0501'
@@ -114,9 +132,17 @@ export async function GET(request: NextRequest) {
     }
     extraSections.push({ serviceYearMonth: ym, children: pastChildren })
   }
+  if (resubmitErrors.length > 0) {
+    return NextResponse.json({ errors: resubmitErrors, warnings }, { status: 422 })
+  }
   warnings.unshift(...resubmitNotices(resubmit.rows))
 
-  const csv = buildServiceRecordCsv({ facilityNumber: scope.facilityNumber }, yearMonth, children, extraSections)
+  const csv = buildServiceRecordCsv(
+    { facilityNumber: scope.facilityNumber },
+    yearMonth,
+    onlyResubmit ? [] : children,
+    extraSections,
+  )
 
   if (!csv.bytes) {
     return NextResponse.json(
