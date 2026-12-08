@@ -131,3 +131,38 @@ async function syncSelfUpperLimitTotal(
     .eq('management_id', (record as { id: string }).id)
     .eq('office_number', facilityNumber)
 }
+
+/**
+ * 前の月の請求の訂正を、後の月の国保連取込CSVに一緒に載せる印をつける／外す（2026-12-08 スタッフの要望）。
+ * resubmitYearMonth は一緒に載せるCSVのサービス提供年月（YYYYMM）。null で外す。
+ */
+export async function setBillingResubmit(
+  billingDetailId: string,
+  resubmitYearMonth: string | null,
+): Promise<{ error?: string }> {
+  if (!(await hasMoneyAccess())) return { error: '請求・給与はシステム管理者だけが扱えます' }
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { error: 'ログインが切れています' }
+  if (resubmitYearMonth !== null && !/^\d{6}$/.test(resubmitYearMonth)) {
+    return { error: '月の形が正しくありません' }
+  }
+  if (resubmitYearMonth !== null) {
+    // 載せる先は、訂正する月より後の月だけ
+    const { data: detail } = await supabase
+      .from('billing_details')
+      .select('billing_monthly(year_month)')
+      .eq('id', billingDetailId)
+      .maybeSingle()
+    const ym = (detail?.billing_monthly as unknown as { year_month: string } | null)?.year_month
+    if (!ym) return { error: '請求明細が見つかりません' }
+    if (!(resubmitYearMonth > ym)) return { error: '載せる先は、訂正する月より後の月を選んでください' }
+  }
+  const { error } = await supabase
+    .from('billing_details')
+    .update({ resubmit_year_month: resubmitYearMonth })
+    .eq('id', billingDetailId)
+  if (error) return { error: error.message }
+  revalidatePath('/billing', 'layout')
+  return {}
+}

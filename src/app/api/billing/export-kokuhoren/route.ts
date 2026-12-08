@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { buildKokuhorenCsv } from '@/lib/kokuhoren/build'
+import { buildKokuhorenCsv, sectionLabel, type KokuhorenSection } from '@/lib/kokuhoren/build'
+import { loadResubmitTargets, resubmitNotices } from '@/lib/kokuhoren/resubmit'
 import { loadBillingChildren } from '@/lib/kokuhoren/load'
 import { daytimeOnlyWarnings, findDaytimeOnlyChildren } from '@/lib/kokuhoren/daytime-only'
 import { findMultiUnitChildren, multiUnitErrors } from '@/lib/kokuhoren/multi-unit'
@@ -43,6 +44,37 @@ export async function GET(request: NextRequest) {
     )
   }
 
+  // 前の月の訂正分（児童の請求ページで「このCSVに一緒に載せる」を選んだもの）。前の月のサービス提供年月のまま載せる
+  const resubmit = await loadResubmitTargets(supabase, scope)
+  if (resubmit.error) {
+    return NextResponse.json({ errors: [resubmit.error], warnings: daytimeOnlyWarnings(daytimeOnly) }, { status: 422 })
+  }
+  const extraSections: KokuhorenSection[] = []
+  const resubmitErrors: string[] = []
+  for (const t of resubmit.targets) {
+    const pastScope = { ...scope, yearMonth: t.yearMonth, billingMonthlyIds: t.billingMonthlyIds }
+    const [pastInput, pastDaytimeOnly] = await Promise.all([
+      loadBillingChildren(supabase, pastScope),
+      findDaytimeOnlyChildren(supabase, pastScope),
+    ])
+    const label = sectionLabel(t.yearMonth)
+    const pastMulti = (await findMultiUnitChildren(supabase, pastScope, new Set(pastDaytimeOnly.keys())))
+      .filter((mu) => t.childIds.has(mu.childId))
+    resubmitErrors.push(...multiUnitErrors(pastMulti).map((e) => `${label}${e}`))
+    const picked = pastInput.filter((c) => c.childId && t.childIds.has(c.childId))
+    for (const id of t.childIds) {
+      if (pastDaytimeOnly.has(id)) {
+        resubmitErrors.push(`${label}${pastDaytimeOnly.get(id)}さんはこの月が日中一時支援だけなので、国保連のCSVには載せられません（印を外してください）`)
+      } else if (!picked.some((c) => c.childId === id)) {
+        resubmitErrors.push(`${label}印のついた児童の請求明細が見つかりません（児童ID ${id}）`)
+      }
+    }
+    extraSections.push({ serviceYearMonth: t.yearMonth, children: picked })
+  }
+  if (resubmitErrors.length > 0) {
+    return NextResponse.json({ errors: resubmitErrors, warnings: daytimeOnlyWarnings(daytimeOnly) }, { status: 422 })
+  }
+
   const built = buildKokuhorenCsv(
     {
       facilityNumber: scope.facilityNumber,
@@ -51,8 +83,12 @@ export async function GET(request: NextRequest) {
     },
     scope.yearMonth,
     childrenInput,
+    extraSections,
   )
-  const result = { ...built, warnings: [...daytimeOnlyWarnings(daytimeOnly), ...built.warnings] }
+  const result = {
+    ...built,
+    warnings: [...resubmitNotices(resubmit.rows), ...daytimeOnlyWarnings(daytimeOnly), ...built.warnings],
+  }
 
   if (!result.bytes) {
     return NextResponse.json({ errors: result.errors, warnings: result.warnings }, { status: 422 })

@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { ArrowLeft, ChevronLeft, ChevronRight } from 'lucide-react'
 import { BillingChildMonthlyView } from '@/components/billing/billing-child-monthly-view'
 import { BillingConfirmToggle } from '@/components/billing/billing-confirm-toggle'
+import { BillingResubmitControl } from '@/components/billing/billing-resubmit-control'
 
 type ServiceItem = {
   id: string
@@ -85,7 +86,7 @@ export default async function BillingChildPage({
     selectedUnitId
       ? supabase
           .from('billing_monthly')
-          .select('id')
+          .select('id, status')
           .eq('unit_id', selectedUnitId)
           .eq('year_month', yearMonthCompact)
           .maybeSingle()
@@ -102,10 +103,12 @@ export default async function BillingChildPage({
 
   // billing_monthly を自動作成（なければ insert）
   let billingMonthlyId: string | null = null
+  let monthlyStatus: string | null = null
   if (selectedUnitId) {
-    const existingMonthly = monthlyLookup.data as { id: string } | null
+    const existingMonthly = monthlyLookup.data as { id: string; status: string | null } | null
     if (existingMonthly) {
       billingMonthlyId = existingMonthly.id
+      monthlyStatus = existingMonthly.status
     } else {
       const { data: newMonthly } = await supabase
         .from('billing_monthly')
@@ -117,16 +120,16 @@ export default async function BillingChildPage({
   }
 
   // billing_details を自動作成（なければ insert、あれば既存を使用）
-  let billingDetail: { id: string; is_confirmed: boolean } | null = null
+  let billingDetail: { id: string; is_confirmed: boolean; resubmit_year_month: string | null } | null = null
   if (billingMonthlyId) {
     const { data: existingDetail } = await supabase
       .from('billing_details')
-      .select('id, is_confirmed')
+      .select('id, is_confirmed, resubmit_year_month')
       .eq('billing_monthly_id', billingMonthlyId)
       .eq('child_id', childId)
       .maybeSingle()
     if (existingDetail) {
-      billingDetail = existingDetail as { id: string; is_confirmed: boolean }
+      billingDetail = existingDetail as { id: string; is_confirmed: boolean; resubmit_year_month: string | null }
     } else {
       const { data: newDetail } = await supabase
         .from('billing_details')
@@ -141,9 +144,9 @@ export default async function BillingChildPage({
           service_code: null,
           errors: [],
         })
-        .select('id, is_confirmed')
+        .select('id, is_confirmed, resubmit_year_month')
         .maybeSingle()
-      billingDetail = newDetail as { id: string; is_confirmed: boolean } | null
+      billingDetail = newDetail as { id: string; is_confirmed: boolean; resubmit_year_month: string | null } | null
     }
   }
 
@@ -157,6 +160,21 @@ export default async function BillingChildPage({
   const prevChild = myIndex > 0 ? siblings[myIndex - 1] : null
   const nextChild = myIndex >= 0 && myIndex < siblings.length - 1 ? siblings[myIndex + 1] : null
   const childHref = (id: string) => `/billing/child/${id}?month=${yearMonth}&unit=${selectedUnitId}`
+
+  // 前の月の訂正を後の月の国保連CSVに一緒に載せる印（2026-12-08 スタッフの要望）。
+  // 出せるのは、先月より前の月か、CSV を出し終えた月（先月の分は、ふつうは先月のCSVを出す前に直すので出さない）。
+  const shiftMonth = (ym: string, diff: number) => {
+    const d = new Date(Number(ym.slice(0, 4)), Number(ym.slice(4, 6)) - 1 + diff, 1)
+    return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}`
+  }
+  const thisMonth = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`
+  const lastMonth = shiftMonth(thisMonth, -1)
+  const canResubmit = !!billingDetail && yearMonthCompact < thisMonth
+    && (yearMonthCompact < lastMonth || monthlyStatus === 'exported' || !!billingDetail.resubmit_year_month)
+  // 載せる先の候補：先月から訂正する月の翌月まで（新しい順）。先月の分を直すときは今月
+  const resubmitOptions: string[] = []
+  for (let ym = lastMonth; ym > yearMonthCompact; ym = shiftMonth(ym, -1)) resubmitOptions.push(ym)
+  if (resubmitOptions.length === 0) resubmitOptions.push(thisMonth)
 
   // サービス項目マスタ（上の Promise.all で取得済み）
   let serviceItems = (serviceItemsLookup.data ?? []) as ServiceItem[]
@@ -249,6 +267,16 @@ export default async function BillingChildPage({
           </div>
         )}
       </div>
+
+      {canResubmit && billingDetail && (
+        <BillingResubmitControl
+          key={billingDetail.id}
+          billingDetailId={billingDetail.id}
+          yearMonth={yearMonthCompact}
+          options={resubmitOptions}
+          initialValue={billingDetail.resubmit_year_month}
+        />
+      )}
 
       {/* ユニット選択 */}
       {units.length > 1 && (

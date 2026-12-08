@@ -247,19 +247,80 @@ export function groupByServiceKind(children: ChildComputed[]): Map<string, Child
   return new Map([...byKind].sort((a, b) => a[0].localeCompare(b[0])))
 }
 
+/**
+ * 前の月の請求の訂正（過誤のあとの再請求・返戻の出し直し・月遅れ）を、後の月のCSVに一緒に載せる分。
+ * レコードのサービス提供年月はその月のまま出し、ファイルの処理対象年月は本体の月に合わせる。
+ */
+export type KokuhorenSection = {
+  serviceYearMonth: string
+  children: ChildBillingInput[]
+}
+
+/** 「10月分の訂正」のような、エラー・警告の頭につける見出し */
+export function sectionLabel(serviceYearMonth: string): string {
+  return `（${serviceYearMonth.slice(0, 4)}年${Number(serviceYearMonth.slice(4, 6))}月分の訂正）`
+}
+
 export function buildKokuhorenCsv(
   facility: FacilityInput,
   serviceYearMonth: string,
   childrenInput: ChildBillingInput[],
+  /** 一緒に載せる前の月の訂正分（2026-12-08 スタッフの要望） */
+  extraSections: KokuhorenSection[] = [],
 ): BuildResult {
+  const fileName = `K112${serviceYearMonth.slice(2, 6)}.CSV`
+  const errors: string[] = []
+  const warnings: string[] = []
+  const rows: string[][] = []
+
+  // 古い月から順に、最後に本体の月を並べる
+  const sections = [...extraSections].sort((a, b) => a.serviceYearMonth.localeCompare(b.serviceYearMonth))
+  for (const sec of sections) {
+    const label = sectionLabel(sec.serviceYearMonth)
+    if (!(sec.serviceYearMonth < serviceYearMonth)) {
+      errors.push(`${label}このCSVの月（${serviceYearMonth}）より前の月ではありません`)
+      continue
+    }
+    const r = buildKokuhorenRows(facility, sec.serviceYearMonth, sec.children)
+    errors.push(...r.errors.map((e) => `${label}${e}`))
+    warnings.push(...r.warnings.map((w) => `${label}${w}`))
+    rows.push(...r.rows)
+  }
+  const main = buildKokuhorenRows(facility, serviceYearMonth, childrenInput)
+  errors.push(...main.errors)
+  warnings.push(...main.warnings)
+  rows.push(...main.rows)
+
+  if (errors.length > 0) {
+    return { errors, warnings, fileName, bytes: null }
+  }
+
+  // 処理対象年月 = サービス提供月の翌月（国保連で電算処理を実行する年月）
+  const y = parseInt(serviceYearMonth.slice(0, 4))
+  const m = parseInt(serviceYearMonth.slice(4, 6))
+  const processYearMonth = m === 12 ? `${y + 1}01` : `${y}${String(m + 1).padStart(2, '0')}`
+
+  const content = buildFile(rows, {
+    dataKind: 'K11',
+    facilityNumber: facility.facilityNumber,
+    processYearMonth,
+  })
+
+  return { errors, warnings, fileName, bytes: toShiftJis(content) }
+}
+
+/** 1か月分（サービス提供年月1つ）の請求書・明細書のレコードを作る */
+function buildKokuhorenRows(
+  facility: FacilityInput,
+  serviceYearMonth: string,
+  childrenInput: ChildBillingInput[],
+): { errors: string[]; warnings: string[]; rows: string[][] } {
   const { errors, warnings, children } = computeKokuhorenBilling(
     facility, serviceYearMonth, childrenInput,
   )
 
-  const fileName = `K112${serviceYearMonth.slice(2, 6)}.CSV`
-
   if (errors.length > 0) {
-    return { errors, warnings, fileName, bytes: null }
+    return { errors, warnings, rows: [] }
   }
 
   const byMunicipality = groupByMunicipality(children)
@@ -396,18 +457,7 @@ export function buildKokuhorenCsv(
     }
   }
 
-  // 処理対象年月 = サービス提供月の翌月（国保連で電算処理を実行する年月）
-  const y = parseInt(ym.slice(0, 4))
-  const m = parseInt(ym.slice(4, 6))
-  const processYearMonth = m === 12 ? `${y + 1}01` : `${y}${String(m + 1).padStart(2, '0')}`
-
-  const content = buildFile(rows, {
-    dataKind: 'K11',
-    facilityNumber: fac,
-    processYearMonth,
-  })
-
-  return { errors, warnings, fileName, bytes: toShiftJis(content) }
+  return { errors, warnings, rows }
 }
 
 export type StatementDetailLine = { code: string; name?: string; unitCount: number; count: number; units: number }

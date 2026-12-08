@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { ArrowLeft, AlertCircle, Receipt, Printer } from 'lucide-react'
 import { BillingExportButton } from '@/components/billing/billing-export-button'
 import { KokuhorenExportButton } from '@/components/billing/kokuhoren-export-button'
+import { loadResubmitRows, type ResubmitRow } from '@/lib/kokuhoren/resubmit'
 import { AiCheckButton } from '@/components/billing/ai-check-button'
 import { RecalcBillingButton } from '@/components/billing/recalc-billing-button'
 import { ActualCostForm } from '@/components/billing/actual-cost-form'
@@ -107,6 +108,14 @@ export default async function BillingDetailPage({
   )
 
   const billingIds = billings.map((b) => b.id)
+
+  // 前の月の訂正で、この月のCSVに一緒に載せる分（ユニットごと）
+  const resubmitByUnit = new Map<string, ResubmitRow[]>()
+  const { rows: resubmitRows } = await loadResubmitRows(supabase, {
+    yearMonth,
+    unitIds: [...new Set(billings.map((b) => b.unit_id))],
+  })
+  for (const r of resubmitRows) resubmitByUnit.set(r.unitId, [...(resubmitByUnit.get(r.unitId) ?? []), r])
   const { data: actualCostsRaw } = billingIds.length > 0
     ? await supabase
         .from('billing_actual_costs')
@@ -351,6 +360,23 @@ export default async function BillingDetailPage({
 
               {/* CSV出力 */}
               <div className="space-y-3 pt-2 border-t border-gray-100">
+                {(resubmitByUnit.get(billing.unit_id) ?? []).length > 0 && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2 text-xs text-amber-900 space-y-1">
+                    <p className="font-semibold">前の月の訂正分も、下の2つのCSVに一緒に載ります</p>
+                    <ul className="list-disc list-inside">
+                      {(resubmitByUnit.get(billing.unit_id) ?? [])
+                        .sort((a, b) => a.yearMonth.localeCompare(b.yearMonth))
+                        .map((r) => (
+                          <li key={r.detailId}>
+                            {r.yearMonth.slice(0, 4)}年{Number(r.yearMonth.slice(4, 6))}月分：{r.childName}
+                          </li>
+                        ))}
+                    </ul>
+                    <p className="text-amber-800/80">
+                      やめるときは、その児童のその月の請求ページで「載せるのをやめる」を押してください。
+                    </p>
+                  </div>
+                )}
                 <KokuhorenExportButton billingMonthlyId={billing.id} />
                 <KokuhorenExportButton billingMonthlyId={billing.id} kind="service_record" />
                 <div className="flex gap-2 flex-wrap">

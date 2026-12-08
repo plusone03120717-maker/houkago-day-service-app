@@ -5,7 +5,9 @@ import {
   buildServiceRecordCsv,
   type FormTypeCode,
   type ServiceRecordChild,
+  type ServiceRecordSection,
 } from '@/lib/kokuhoren/service-record'
+import { loadResubmitRows, resubmitNotices } from '@/lib/kokuhoren/resubmit'
 import { resolveBillingScope } from '@/lib/kokuhoren/scope'
 import { daytimeOnlyWarnings, findDaytimeOnlyChildren } from '@/lib/kokuhoren/daytime-only'
 import { findMultiUnitChildren, multiUnitErrors } from '@/lib/kokuhoren/multi-unit'
@@ -81,7 +83,40 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  const csv = buildServiceRecordCsv({ facilityNumber: scope.facilityNumber }, yearMonth, children)
+  // 前の月の訂正分（国保連取込用CSVと同じ印）。その月の出席実績から作り、前の月のサービス提供年月のまま載せる
+  const resubmit = await loadResubmitRows(supabase, scope)
+  if (resubmit.error) {
+    return NextResponse.json({ errors: [resubmit.error], warnings }, { status: 422 })
+  }
+  const extraSections: ServiceRecordSection[] = []
+  for (const ym of [...new Set(resubmit.rows.map((r) => r.yearMonth))].sort()) {
+    const rowsOfMonth = resubmit.rows.filter((r) => r.yearMonth === ym)
+    const label = `（${ym.slice(0, 4)}年${Number(ym.slice(4, 6))}月分の訂正）`
+    const pastChildren: ServiceRecordChild[] = []
+    for (const unitId of [...new Set(rowsOfMonth.map((r) => r.unitId))]) {
+      const wanted = new Set(rowsOfMonth.filter((r) => r.unitId === unitId).map((r) => r.childId))
+      const result = await aggregateUnitMonth(supabase, unitId, ym)
+      if (result.fatal) {
+        return NextResponse.json({ errors: [`${label}${result.fatal}`], warnings }, { status: 422 })
+      }
+      const formTypeCode: FormTypeCode =
+        serviceTypeByUnit.get(unitId) === 'development_support' ? '0301' : '0501'
+      for (const c of result.children) {
+        if (!wanted.has(c.childId)) continue
+        pastChildren.push({
+          childName: c.childName,
+          certificateNumber: c.certificateNumber ?? '',
+          municipalityCode: c.municipalityCode ?? '',
+          formTypeCode,
+          days: c.days,
+        })
+      }
+    }
+    extraSections.push({ serviceYearMonth: ym, children: pastChildren })
+  }
+  warnings.unshift(...resubmitNotices(resubmit.rows))
+
+  const csv = buildServiceRecordCsv({ facilityNumber: scope.facilityNumber }, yearMonth, children, extraSections)
 
   if (!csv.bytes) {
     return NextResponse.json(
