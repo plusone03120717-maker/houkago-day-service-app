@@ -107,7 +107,7 @@ export function KokuhorenDetailDocument({ data }: { data: KokuhorenDetailData })
   return (
     <div
       style={{
-        fontFamily: "var(--font-noto-sans-jp), 'Hiragino Sans', 'Yu Gothic', sans-serif",
+        fontFamily: 'var(--font-sans)',
         fontSize: '8.5pt',
         color: '#000',
       }}
