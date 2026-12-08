@@ -75,6 +75,7 @@ const child: ChildComputed = {
   upperLimit: null,
   totalCost: 69050,
   tenPercent: 6905,
+  copayAmount2: 6905,
   capAdjusted: 0,
   managedCopay: null,
   decidedCopay: 0,
