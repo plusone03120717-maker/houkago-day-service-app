@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { after, NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { verifyLineAccessToken } from '@/lib/line/verify-id-token'
 import { findStaffByLineUserId } from '@/lib/line/liff-staff'
@@ -33,7 +33,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'スタッフが見つかりません' }, { status: 404 })
     }
 
-    await logStaffView(adminClient, staff.staffMemberId, 'staff-transport', date)
+    // アクセスログの記録で応答を待たせない（レスポンス返却後に非同期で書き込む）
+    after(() => logStaffView(adminClient, staff.staffMemberId, 'staff-transport', date))
 
     const { trips, noTransport } = await loadLiffTransport(adminClient, staff.staffMemberId, date)
     return NextResponse.json({ date, trips, noTransport })

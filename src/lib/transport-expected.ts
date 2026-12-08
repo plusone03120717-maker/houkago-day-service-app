@@ -28,6 +28,39 @@ export function expectedChildIds(unitIds: string[], boardDataList: BoardData[], 
 }
 
 /**
+ * 出席管理と同じ判定（buildUnitBoard）で「その日に来る児童IDの集合」を求める純粋関数。
+ *
+ * 送迎管理（/transport）はすでに利用計画・特定日上書き・予約・当日の出席記録を取得済みのため、
+ * 出席管理用の重い RPC（過去45日分の履歴を含む）をユニットごとに叩き直さずに同じ結果を計算できる。
+ */
+export function expectedChildIdsFromData(input: {
+  /** 対象日に該当する有効な利用計画（start_date <= date, end_date >= date, day_of_week に当日曜日を含む） */
+  todayPlans: { id: string; child_id: string }[]
+  /** 対象日の特定日上書き（plan_id と is_cancelled） */
+  overrides: { plan_id: string; is_cancelled?: boolean }[]
+  /** 対象日の予約（confirmed / reserved / cancel_waiting） */
+  reservations: { child_id: string; requested_by: string | null }[]
+  /** 対象日の出席記録（欠席を含む全ステータス） */
+  attendances: { child_id: string }[]
+}): Set<string> {
+  const cancelledPlanIds = new Set(
+    input.overrides.filter((o) => o.is_cancelled).map((o) => o.plan_id),
+  )
+  const ids = new Set<string>()
+  for (const p of input.todayPlans) {
+    if (!cancelledPlanIds.has(p.id)) ids.add(p.child_id)
+  }
+  for (const r of input.reservations) {
+    // 計画が無くても手動予約（requested_by != null）は出席管理に出る
+    if (r.requested_by != null) ids.add(r.child_id)
+  }
+  for (const a of input.attendances) {
+    ids.add(a.child_id)
+  }
+  return ids
+}
+
+/**
  * 送迎の行を「その日に来る子」と「来ない子」に分ける。
  * expected が null（出席管理の顔ぶれを読めなかった）なら分けず、全部を来る子として返す。
  * 読めなかっただけで送迎の一覧から全員が消える事故を防ぐため。
