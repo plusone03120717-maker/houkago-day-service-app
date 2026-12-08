@@ -27,6 +27,7 @@
     "verify:contact-quick": "tsx scripts/verify-contact-quick.ts",
     "verify:daytime-add": "tsx scripts/verify-daytime-add.ts",
     "verify:daytime-morning": "tsx scripts/verify-daytime-morning.ts",
+    "verify:unit-order": "tsx scripts/verify-unit-order.ts",
     "verify:breakdown-order": "tsx scripts/verify-breakdown-order.ts",
     "verify:absent-limit": "tsx scripts/verify-absent-limit.ts",
     "verify:result-fax": "tsx scripts/verify-result-fax-targets.ts"

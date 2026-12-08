@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/server'
+import { sortUnits } from '@/lib/unit-order'
 import Link from 'next/link'
 import { ArrowLeft } from 'lucide-react'
 import { PrintButton } from '@/components/documents/print-button'
@@ -48,7 +49,7 @@ export default async function ServiceRecordPage({
     .from('units')
     .select('id, name, service_type, facilities(name, facility_number)')
     .order('name')
-  const units = (unitsRaw ?? []) as unknown as Unit[]
+  const units = sortUnits((unitsRaw ?? []) as unknown as Unit[])
 
   // ユニット未指定は「すべて」。帳票は事業所番号ごとに分かれるため、
   // 「すべて」ではユニットごとの帳票を続けて表示・印刷する。

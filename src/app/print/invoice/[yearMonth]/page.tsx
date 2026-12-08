@@ -7,6 +7,7 @@ import { PrintChildFilter, type PrintChildOption } from '@/components/documents/
 import { childrenFileLabel, parseChildrenParam } from '@/lib/print-children'
 import { InvoiceDocument, type InvoiceDocumentData } from '@/components/documents/invoice-document'
 import { buildMonthInvoices, type InvoiceLine } from '@/lib/billing/copay-invoice'
+import { sortUnits } from '@/lib/unit-order'
 
 export const dynamic = 'force-dynamic'
 
@@ -41,7 +42,7 @@ export default async function InvoicePrintPage({
 
   // 対象ユニット（指定がなければ最初のユニット）
   const { data: unitsRaw } = await supabase.from('units').select('id, name, facility_id').order('name')
-  const units = (unitsRaw ?? []) as Array<{ id: string; name: string; facility_id: string }>
+  const units = sortUnits((unitsRaw ?? []) as Array<{ id: string; name: string; facility_id: string }>)
   const unitId = unitParam ?? units[0]?.id ?? null
 
   if (!unitId) {

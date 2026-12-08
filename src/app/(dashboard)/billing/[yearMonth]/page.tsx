@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/server'
+import { compareUnitNames } from '@/lib/unit-order'
 import Link from 'next/link'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -100,7 +101,10 @@ export default async function BillingDetailPage({
   }
 
   const { data: billingRaw } = await query
-  const billings = (billingRaw ?? []) as unknown as BillingMonthly[]
+  // ユニットの順（プラスワン1 → プラスワン2 → 児童発達支援・@/lib/unit-order）に並べる
+  const billings = ((billingRaw ?? []) as unknown as BillingMonthly[]).sort((a, b) =>
+    compareUnitNames(a.units?.name, b.units?.name)
+  )
 
   const billingIds = billings.map((b) => b.id)
   const { data: actualCostsRaw } = billingIds.length > 0
