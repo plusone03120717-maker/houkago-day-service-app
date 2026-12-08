@@ -63,6 +63,12 @@ export type BuildResult = {
 export type ChildComputed = ChildBillingInput & {
   totalCost: number
   tenPercent: number
+  /**
+   * 利用者負担額②。ふつうは1割相当額と同じ。無償化対象（就学前の児童発達支援など）は0
+   * （国保連の受給者台帳の「無償化対象区分」と合わないと EN29、上限月額調整と合わないと EN04 で返戻になる。
+   * 2026年10月分の返戻で確認）
+   */
+  copayAmount2: number
   capAdjusted: number
   managedCopay: number | null
   decidedCopay: number
@@ -171,8 +177,9 @@ export function computeKokuhorenBilling(
     // 仕様に基づく利用者負担額の算定（円未満切り捨て）
     const totalCost = Math.floor(c.totalUnits * facility.unitPrice)
     const tenPercent = Math.floor(totalCost / 10)
-    // 無償化・軽減対象は上限月額調整も0になる（実データで確認）
-    const capAdjusted = c.copayExempt ? 0 : Math.min(c.copayLimit, tenPercent)
+    // 無償化対象は利用者負担額②が0。上限月額調整は ①と② の少ないほうなので、これも0になる
+    const copayAmount2 = c.copayExempt ? 0 : tenPercent
+    const capAdjusted = Math.min(c.copayLimit, copayAmount2)
     // 上限額管理がある場合、決定利用者負担額は管理結果額そのもの。
     // 管理結果1（管理事業所が充当）・2（上限以下）・3（超過調整）のいずれでも同じ扱い。
     const managedCopay = c.upperLimit && c.upperLimit.resultAmount != null
@@ -218,7 +225,7 @@ export function computeKokuhorenBilling(
       }
     }
 
-    return { ...c, totalCost, tenPercent, capAdjusted, managedCopay, decidedCopay, benefitAmount, startDate }
+    return { ...c, totalCost, tenPercent, copayAmount2, capAdjusted, managedCopay, decidedCopay, benefitAmount, startDate }
   })
 
   return { errors, warnings, children }
@@ -435,7 +442,7 @@ function buildKokuhorenRows(
         '0',                                            // 給付率
         num(c.totalCost),                               // 総費用額
         num(c.tenPercent),                              // 1割相当額
-        num(c.tenPercent),                              // 利用者負担額②
+        num(c.copayAmount2),                            // 利用者負担額②（無償化対象は0）
         num(c.capAdjusted),                             // 上限月額調整
         '', '',                                         // A型減免（設定しない）
         '',                                             // 調整後利用者負担額

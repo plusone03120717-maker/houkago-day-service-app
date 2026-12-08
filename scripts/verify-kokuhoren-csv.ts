@@ -270,6 +270,21 @@ if (goroBasic[11] !== '4600') {
 } else {
   pass.push('無償化対象でも利用者負担上限月額①は受給者証どおり')
 }
+// 無償化対象は集計情報の利用者負担額②が0（1割相当額はそのまま）。
+// 2026年10月分で、②に1割相当額を入れて EN29（無償化対象区分と不一致）・EN04（上限月額調整と不一致）の返戻になった
+const goroTotal = rec('K122', '04').find((f) => f[5] === '1942330395')!
+if (goroTotal[13] === '0' || goroTotal[14] !== '0' || goroTotal[15] !== '0') {
+  fail.push(`無償化対象の集計情報: 1割相当額 ${goroTotal[13]}・利用者負担額② ${goroTotal[14]}・上限月額調整 ${goroTotal[15]}（期待値 1割>0・0・0）`)
+} else {
+  pass.push('無償化対象は利用者負担額②が0、1割相当額はそのまま、上限月額調整は0（EN29・EN04 の返戻対策）')
+}
+// 無償化でない児童は、利用者負担額②＝1割相当額
+const taroTotal = rec('K122', '04').find((f) => f[5] === '1942330391')
+if (taroTotal && taroTotal[13] !== taroTotal[14]) {
+  fail.push(`無償化でない児童の利用者負担額②が1割相当額と違う: ${taroTotal[14]} / ${taroTotal[13]}`)
+} else if (taroTotal) {
+  pass.push('無償化でない児童は利用者負担額②＝1割相当額')
+}
 
 // 算定しない金額欄は空欄ではなく0（取込成功済みの実データに合わせる）
 const zeroSpots: Array<[string, string, number[]]> = [
