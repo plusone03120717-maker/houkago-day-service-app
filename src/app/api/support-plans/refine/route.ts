@@ -78,6 +78,19 @@ const FIELD_PROMPTS: Record<string, string> = {
 ・80〜150字程度
 ・整えた文章のみ出力（説明不要）`,
 
+  agency_note: `以下はモニタリング記録の「関係事業所の記録」として書かれた内容です。
+保育園・幼稚園・学校・医療機関・ほかの事業所など、関係する事業所から聞き取った児童の様子や、
+その事業所との連携内容・情報共有したことが、箇条書きやメモ書きで書かれています。
+これを放課後等デイサービスのモニタリング記録として適切な文章に整えてください。
+
+【整形ルール】
+・書かれている様子・できるようになったこと・気になることを、すべて残して客観的に記述
+・「〜とのこと」「〜と聞いている」など、事業所からの情報であることが分かる表現にしてよい
+・専門的で簡潔な文体
+・80〜200字程度（項目が多いときは長くなってもよい）
+・事業所名は書かない（欄の上に別に書いてある）
+・整えた文章のみ出力（説明不要）`,
+
   next_actions: `以下はモニタリング記録の「今後の対応・方針」として書かれた内容です。
 これを放課後等デイサービスの支援記録として適切な方針記述に整えてください。
 
@@ -222,7 +235,7 @@ PT（理学療法士）・OT（作業療法士）・ST（言語聴覚士）・�
 }
 
 // その日・その期間の様子を書く欄。方針を書く欄（next_actions など）と違い、今後の方針を足させない
-const RECORD_FIELDS = new Set(['notable_record', 'long_term_progress', 'short_term_progress', 'issues'])
+const RECORD_FIELDS = new Set(['notable_record', 'long_term_progress', 'short_term_progress', 'issues', 'agency_note'])
 
 export async function POST(request: NextRequest) {
   const supabase = await createClient()
