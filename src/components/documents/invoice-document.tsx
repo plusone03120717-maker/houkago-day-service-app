@@ -77,7 +77,7 @@ export function InvoiceDocument({
     <div
       className="invoice-sheet"
       style={{
-        fontFamily: "var(--font-noto-sans-jp), 'Hiragino Sans', 'Yu Gothic', sans-serif",
+        fontFamily: 'var(--font-sans)',
         fontSize: '10pt',
         color: '#000',
         width: '186mm',

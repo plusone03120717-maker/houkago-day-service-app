@@ -122,7 +122,7 @@ export function UpperLimitDocument({ data }: { data: UpperLimitDocumentData }) {
   return (
     <div
       style={{
-        fontFamily: "var(--font-noto-sans-jp), 'Hiragino Sans', 'Yu Gothic', sans-serif",
+        fontFamily: 'var(--font-sans)',
         fontSize: '9.5pt',
         color: '#000',
       }}

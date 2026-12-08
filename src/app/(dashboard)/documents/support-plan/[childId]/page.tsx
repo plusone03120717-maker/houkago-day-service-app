@@ -88,7 +88,7 @@ export default async function SupportPlanPrintPage({
           .print-page { width: 194mm; min-height: 277mm; padding: 0; }
         }
         .print-page {
-          font-family: 'Noto Sans JP', 'Hiragino Sans', 'Yu Gothic', sans-serif;
+          font-family: var(--font-sans);
           font-size: 7.5pt;
           color: #000;
         }
