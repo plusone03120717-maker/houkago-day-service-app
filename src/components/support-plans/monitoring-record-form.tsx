@@ -204,7 +204,7 @@ export function MonitoringRecordForm({ supportPlanId, childId, readOnly }: Props
                   <button
                     type="button"
                     onClick={() => refineField(key, value, setter as (v: string) => void)}
-                    disabled={refining === key || !value.trim()}
+                    disabled={refining !== null || !value.trim()}
                     className="flex items-center gap-1 text-xs text-indigo-600 hover:text-indigo-800 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Wand2 className="h-3 w-3" />
@@ -229,7 +229,7 @@ export function MonitoringRecordForm({ supportPlanId, childId, readOnly }: Props
               <button
                 type="button"
                 onClick={() => refineField('family_wishes', familyWishes, setFamilyWishes)}
-                disabled={refining === 'family_wishes' || !familyWishes.trim()}
+                disabled={refining !== null || !familyWishes.trim()}
                 className="flex items-center gap-1 text-xs text-indigo-600 hover:text-indigo-800 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Wand2 className="h-3 w-3" />
