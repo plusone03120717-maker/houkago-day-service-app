@@ -32,6 +32,9 @@ check('名前が無いユニットは後ろ', () => {
   assert.ok(compareUnitNames(undefined, '児童発達支援') > 0)
   assert.ok(compareUnitNames('プラスワン2', null) < 0)
   assert.equal(compareUnitNames(undefined, undefined), 0)
+  // 請求しないユニット（英会話など）よりも後ろ
+  assert.ok(compareUnitNames(undefined, '英会話') > 0)
+  assert.ok(compareUnitNames('プログラミング', null) < 0)
 })
 
 console.log(`\n${passed} 件すべて合格`)

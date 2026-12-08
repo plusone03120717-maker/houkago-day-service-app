@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/server'
+import { sortUnits } from '@/lib/unit-order'
 import Link from 'next/link'
 import { PrintButton } from '@/components/documents/print-button'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
@@ -87,7 +88,7 @@ export default async function ProxyNoticePage({
 
   const facility = facilityRaw as unknown as Facility | null
   const billingMonthly = (billingRaw ?? []) as unknown as BillingMonthly[]
-  const units = (unitsRaw ?? []) as unknown as { id: string; name: string }[]
+  const units = sortUnits((unitsRaw ?? []) as unknown as { id: string; name: string }[])
 
   const actualCostMap = new Map<string, number>()
   for (const ac of (actualCostsRaw ?? []) as unknown as ActualCost[]) {

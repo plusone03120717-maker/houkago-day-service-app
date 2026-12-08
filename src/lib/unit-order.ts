@@ -29,6 +29,8 @@ export function unitRank(name: string | null | undefined): number {
 
 /** ユニットどうしを比べる（UNIT_ORDER の順 → 名前順） */
 export function compareUnitNames(a: string | null | undefined, b: string | null | undefined): number {
+  // ユニットが分からないもの（名前が無い）は、いちばん後ろ
+  if (!a !== !b) return a ? -1 : 1
   return unitRank(a) - unitRank(b) || (a ?? '').localeCompare(b ?? '', 'ja')
 }
 
