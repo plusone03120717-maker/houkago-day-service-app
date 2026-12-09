@@ -13,7 +13,7 @@ import { CHECK_LABEL, stepAdjustTime, type CheckView, type RecordKind } from '@/
  *  - 「⋯」から、当日の急な欠席・保護者の送り迎えへの変更
  * 今日（日本時間）以外の日は表示だけ。書き込みは /api/liff/staff/transport/check。
  * 管理の担当（staff_members.can_manage_liff_checks）は全部押せる。それ以外のスタッフは、自分が運転する便の子の
- * 「乗った」「送った」と「⋯」だけ押せ、時刻は直せず、取り消せるのは自分が押したものだけ（2026-12-09）。
+ * 「乗った」「送った」だけ押せ、「⋯」（欠席・送り迎えの変更）は出さず、時刻は直せず、取り消せるのは自分が押したものだけ（2026-12-09）。
  */
 
 export const DIRECTION = {
@@ -162,7 +162,7 @@ export function useCheckController(
     setSheet({ type: 'adjust', check, name, value: check.shownTime })
   }
   const openMenu: CheckController['openMenu'] = (c, direction) => {
-    if (!canPress) return
+    if (!canPress || !canManage) return
     setSheet({ type: 'menu', childId: c.childId, unitId: c.unitId, name: c.name, direction })
   }
 
@@ -390,7 +390,8 @@ function DoneMark({ ctl, check, name }: { ctl: CheckController; check: CheckView
 }
 
 function MenuButton({ ctl, onClick }: { ctl: CheckController; onClick: () => void }) {
-  if (!ctl.canPress) return null
+  // 欠席・送り迎えの変更は管理の担当だけ（サーバーでも止める）
+  if (!ctl.canPress || !ctl.canManage) return null
   return (
     <button
       type="button"

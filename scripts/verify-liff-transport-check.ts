@@ -706,7 +706,7 @@ async function dbChecks() {
       sameAs(await att(childE), originalE)
     })
 
-    await check('[DB] 管理の担当でない人：自分が運転する便の子の乗った・⋯だけ押せ、時刻の直し・ほかの便・送迎なし・他人の取り消しは 403', async () => {
+    await check('[DB] 管理の担当でない人：自分が運転する便の子の乗った・送っただけ押せ、⋯・時刻の直し・ほかの便・送迎なし・他人の取り消しは 403', async () => {
       const view2 = await loadLiffTransport(admin, staff2.staffMemberId, date, clock)
       assert.equal(view2.canManage, false)
       const myTrip = view2.trips.find((tr) => tr.isMine)
@@ -749,13 +749,14 @@ async function dbChecks() {
       assert.ok(p3.ok)
       assert.ok((await undoCheck(admin, staff, { checkId: p3.ok ? p3.check!.id : '', today })).ok, '管理の担当は他人の押したものも取り消せる')
 
-      // 自分の便の子の「⋯」：欠席・その向きの保護者送迎への変更と、その取り消し
-      const ab = await changeCheck(admin, staff2, { childId: childG, unitId, date, today, kind: 'absent', reason: '発熱' })
+      // 自分の便の子でも、「⋯」（欠席・保護者送迎への変更）は管理の担当だけ。管理の担当は入れられ、取り消せる
+      for (const kind of ['absent', 'to_parent_pickup'] as const) {
+        const r = await changeCheck(admin, staff2, { childId: childG, unitId, date, today, kind })
+        assert.equal(!r.ok && r.status, 403, `${kind}`)
+      }
+      const ab = await changeCheck(admin, staff, { childId: childG, unitId, date, today, kind: 'absent', reason: '発熱' })
       assert.ok(ab.ok, !ab.ok ? ab.error : '')
-      assert.ok((await undoCheck(admin, staff2, { checkId: ab.ok ? ab.check!.id : '', today })).ok)
-      const tp = await changeCheck(admin, staff2, { childId: childG, unitId, date, today, kind: 'to_parent_pickup' })
-      assert.ok(tp.ok, !tp.ok ? tp.error : '')
-      assert.ok((await undoCheck(admin, staff2, { checkId: tp.ok ? tp.check!.id : '', today })).ok)
+      assert.ok((await undoCheck(admin, staff, { checkId: ab.ok ? ab.check!.id : '', today })).ok)
       sameAs(await att(childG), originalG)
     })
 
