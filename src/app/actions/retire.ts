@@ -71,6 +71,8 @@ const STAFF_REFS: Ref[] = [
   { table: 'daily_attendance', column: 'daytime_pickup_driver_member_id', label: '送迎（日中一時の迎え）' },
   { table: 'daily_attendance', column: 'daytime_dropoff_driver_member_id', label: '送迎（日中一時の送り）' },
   { table: 'transport_schedules', column: 'driver_member_id', label: '送迎表' },
+  { table: 'liff_attendance_checks', column: 'staff_member_id', label: 'LINE の送迎チェック' },
+  { table: 'liff_attendance_checks', column: 'undone_by', label: 'LINE の送迎チェックの取り消し' },
 ]
 
 const VEHICLE_REFS: Ref[] = [
