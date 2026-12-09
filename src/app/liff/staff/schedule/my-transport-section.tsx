@@ -42,7 +42,7 @@ export function MyTransportSection({
           {ctl.canPress && (
             <p className="text-[10px] text-gray-400 px-1">
               入るのは予定の時刻です。事業所に着いてから押してもかまいません。
-              {ctl.canManage ? '違った日は緑の印を押して直します' : '時刻の直しは管理の担当へ'}
+              {ctl.canManage ? '違った日は緑の印を押して直します' : '欠席・送り迎えの変更や時刻の直しは管理の担当へ'}
             </p>
           )}
         </div>

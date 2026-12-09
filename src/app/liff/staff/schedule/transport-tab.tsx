@@ -117,7 +117,7 @@ export function TransportTab({
       </p>
 
       {date === today && !data.canManage && (
-        <p className="text-[11px] text-gray-500 px-1">押せるのは自分の便だけです。時刻の直しは管理の担当へ</p>
+        <p className="text-[11px] text-gray-500 px-1">押せるのは自分の便の「乗った」「送った」だけです。欠席・送り迎えの変更や時刻の直しは管理の担当へ</p>
       )}
 
       {date === today && data.uncheckedCount > 0 && (

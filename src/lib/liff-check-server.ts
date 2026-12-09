@@ -332,12 +332,9 @@ export async function changeCheck(
 ): Promise<CheckResult> {
   const { childId, unitId, date, kind } = input
   if (date !== input.today) return fail(400, NOT_TODAY)
-  if (!staff.canManage) {
-    // 欠席は自分の便の子なら。保護者の送り迎えは、その向きが自分の便のときだけ
-    const dirs = await myTripDirsOf(admin, staff.staffMemberId, childId, unitId, date)
-    const ok = kind === 'absent' ? dirs.size > 0 : dirs.has(kind === 'to_parent_pickup' ? 'pickup' : 'dropoff')
-    if (!ok) return fail(403, ONLY_MY_TRIP)
-  }
+  // 急な欠席・保護者の送り迎えへの変更は、管理の担当だけが入れる（管理の担当の要望・2026-12-09）。
+  // ほかのスタッフは管理の担当に知らせ、管理の担当が LINE か出席管理で入れる
+  if (!staff.canManage) return fail(403, '欠席や送り迎えの変更を入れられるのは管理の担当だけです')
   const att = await readAttendance(admin, childId, unitId, date)
   if (att?.status === 'absent') return fail(409, 'もう欠席になっています')
   const { plan, rsv } = await loadPlan(admin, childId, unitId, date)
