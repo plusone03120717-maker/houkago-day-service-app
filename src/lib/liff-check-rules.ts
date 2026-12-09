@@ -49,7 +49,12 @@ export type CheckView = {
   adjusted: boolean
   staffName: string | null
   note: string | null
+  /** 取り消せるか。子・ユニット・日ごとに、いちばん新しい有効なチェックだけ取り消せる */
+  canUndo: boolean
 }
+
+/** 未チェックを数え始める日（スタッフ LINE のボタンを使い始めた日） */
+export const LIFF_CHECK_START_DATE = '2026-12-10'
 
 /** liff_attendance_checks の行 */
 export type CheckRow = {
@@ -63,7 +68,7 @@ export type CheckRow = {
   planned_time: string | null
   adjusted: boolean
   note: string | null
-  staff_member_id: string
+  staff_member_id: string | null
   user_id: string | null
   before: Record<string, unknown> | null
   created_at: string
@@ -75,8 +80,9 @@ export const CHECK_SELECT =
   'id, child_id, unit_id, date, kind, slot, shown_time, planned_time, adjusted, note, ' +
   'staff_member_id, user_id, before, created_at, undone_at, undone_by'
 
-export function toCheckView(row: CheckRow, staffName?: string | null): CheckView {
+export function toCheckView(row: CheckRow, staffName?: string | null, canUndo = false): CheckView {
   return {
+    canUndo,
     id: row.id,
     kind: row.kind,
     shownTime: hhmm(row.shown_time),
@@ -288,10 +294,13 @@ export function buildRecordPlan(
   }
 
   // 行を新しく作るときは、予定の利用時間・日中一時も入れる（「出席なのに時間が空」を作らない）
+  // 計画があっても開始・終わりが空なら、お迎え・お送りの予定から補う
   const insertDefaults: Record<string, unknown> = plan ? scheduleDefaultsToAttendanceFields(plan) : {}
-  if (!plan) {
-    if (plannedStart) Object.assign(insertDefaults, { service_start_time: plannedStart, check_in_time: plannedStart })
-    if (plannedEnd) Object.assign(insertDefaults, { service_end_time: plannedEnd, check_out_time: plannedEnd })
+  if (!insertDefaults.service_start_time && plannedStart) {
+    Object.assign(insertDefaults, { service_start_time: plannedStart, check_in_time: plannedStart })
+  }
+  if (!insertDefaults.service_end_time && plannedEnd) {
+    Object.assign(insertDefaults, { service_end_time: plannedEnd, check_out_time: plannedEnd })
   }
   for (const k of Object.keys(insertDefaults)) if (insertDefaults[k] == null) delete insertDefaults[k]
 
@@ -400,7 +409,47 @@ function hasRecordedTime(kind: RecordKind, att: CheckAttendance): boolean {
   }
 }
 
-export type NeedState = 'line' | 'pc' | 'missing'
+/**
+ * チェックが今の記録と合っているか（合わない古いチェックは有効として扱わない）。
+ *  - 欠席：記録が欠席のときだけ
+ *  - 保護者の送り迎え：その向きの便にもう戻っていなければ
+ *  - 乗った・送った・来た・帰った：記録の行があり、欠席でないとき
+ * tripDirs はその子・ユニットが便に入っている向き。
+ */
+export function isCheckConsistent(
+  kind: CheckKind,
+  att: CheckAttendance | null | undefined,
+  tripDirs: Set<string>
+): boolean {
+  if (kind === 'absent') return att?.status === 'absent'
+  if (kind === 'to_parent_pickup') return !tripDirs.has('pickup')
+  if (kind === 'to_parent_dropoff') return !tripDirs.has('dropoff')
+  return !!att && att.status !== 'absent'
+}
+
+/** 有効なチェックのうち、取り消せる（いちばん新しい）もの */
+export function newestCheck<T extends { created_at: string }>(checks: T[]): T | null {
+  let best: T | null = null
+  for (const c of checks) if (!best || c.created_at > best.created_at) best = c
+  return best
+}
+
+/**
+ * その押し方の予定の時刻（乗った＝お迎え出発、送った＝お送り到着、来た＝利用開始、帰った＝利用終了）。
+ * 予定がなければ null。今日の未チェックは、この時刻を過ぎたものだけ数える。
+ */
+export function plannedTimeOf(
+  kind: RecordKind,
+  att: CheckAttendance | null | undefined,
+  plan: ScheduleDefaults | null | undefined,
+  rsv: CheckReservation
+): string | null {
+  const r = buildRecordPlan(kind, att ?? null, plan ?? null, rsv, '00:00')
+  return 'error' in r ? null : r.plannedTime
+}
+
+/** 'line'＝LINE で押した / 'pc'＝パソコンで入力 / 'upcoming'＝今日でまだ予定の時刻前 / 'missing'＝未チェック */
+export type NeedState = 'line' | 'pc' | 'upcoming' | 'missing'
 
 export type CheckProgress = {
   needs: { kind: RecordKind; state: NeedState }[]
@@ -412,24 +461,43 @@ export type CheckProgress = {
   anyPc: boolean
 }
 
+export type ProgressWhen = {
+  /** その記録の日 */
+  date: string
+  /** 今日（日本時間） */
+  today: string
+  /** 今の時刻（日本時間 'HH:MM'） */
+  nowHHMM: string
+  /** 押し方ごとの予定の時刻（plannedTimeOf） */
+  plannedTime: (kind: RecordKind) => string | null
+}
+
 /**
- * 1人（1ユニット）のチェックの進み具合。欠席の子は null（数えない）。
+ * 1人（1ユニット）のチェックの進み具合。欠席の子と、数えない日（使い始めの日より前・先の日）は null。
  * LINE で押されていなくても、出席（status='attended'）で該当の時刻が入っていれば
  * パソコンで入力したものとして未チェックにしない（二重に責めない）。
  * 予定（status='scheduled'）の行に送迎管理が入れた時刻は、実績ではないので数えない。
+ * 今日は、その押し方の予定の時刻を過ぎたものだけ未チェックにする（予定の時刻がなければ数える）。
+ * パソコンの出席管理と LINE の全体タブで同じ関数を使う。
  */
 export function checkProgress(
   needs: RecordKind[],
   activeKinds: Set<string>,
-  att: CheckAttendance | null | undefined
+  att: CheckAttendance | null | undefined,
+  when?: ProgressWhen
 ): CheckProgress | null {
   if (att?.status === 'absent') return null
+  if (when && (when.date < LIFF_CHECK_START_DATE || when.date > when.today)) return null
   const list = needs.map((kind) => {
-    const state: NeedState = activeKinds.has(kind)
+    let state: NeedState = activeKinds.has(kind)
       ? 'line'
       : att?.status === 'attended' && hasRecordedTime(kind, att)
       ? 'pc'
       : 'missing'
+    if (state === 'missing' && when && when.date === when.today) {
+      const planned = when.plannedTime(kind)
+      if (planned && planned > when.nowHHMM) state = 'upcoming'
+    }
     return { kind, state }
   })
   return {
@@ -438,4 +506,17 @@ export function checkProgress(
     anyLine: list.some((n) => n.state === 'line'),
     anyPc: list.some((n) => n.state === 'pc'),
   }
+}
+
+/** 今の日本時間（'HH:MM'。0時台は '00'） */
+export function nowJstHHMM(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    .format(now)
+    .slice(0, 5)
+}
+
+/** 時刻を直すときに受け付ける形（時 00〜23・分は5の倍数） */
+export function isAdjustableTime(t: string): boolean {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(t)
+  return !!m && Number(m[2]) % 5 === 0
 }

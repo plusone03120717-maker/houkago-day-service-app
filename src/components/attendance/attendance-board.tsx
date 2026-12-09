@@ -26,6 +26,7 @@ import { transportTimeOf, shiftTime } from '@/lib/schedule-defaults'
 import { deleteUsageDay, ABSENT_CLEARED_FIELDS } from '@/lib/usage-day'
 import { absentToAttendedMessage, isAttendedWithoutTime } from '@/lib/attendance-safeguards'
 import { loadBoardCheckData, boardCheckProgress, missingLabel, type BoardCheckData } from '@/lib/liff-check-board'
+import { LIFF_CHECK_START_DATE, nowJstHHMM } from '@/lib/liff-check-rules'
 import { MonthlyAttendanceView } from './monthly-attendance-view'
 import {
   EasyAttendancePanel,
@@ -271,7 +272,14 @@ export function AttendanceBoard({
 
   // スタッフ LINE の送迎チェック（LINE ✓・未チェック・@/lib/liff-check-board）。今日と過去の日だけ。
   // 出席の行が変わるたび（Realtime で取り直したときも）チェックも取り直す
-  const isCheckTarget = date <= getTodayJST()
+  // 数えるのは使い始めの日（LIFF_CHECK_START_DATE）から。今日は予定の時刻を過ぎた分だけ（1分ごとに見直す）
+  const isCheckTarget = date <= getTodayJST() && date >= LIFF_CHECK_START_DATE
+  const [nowHHMM, setNowHHMM] = useState(() => nowJstHHMM())
+  useEffect(() => {
+    if (!isCheckTarget || date !== getTodayJST()) return
+    const t = setInterval(() => setNowHHMM(nowJstHHMM()), 60_000)
+    return () => clearInterval(t)
+  }, [isCheckTarget, date])
   const checkUnitIdsKey = (isAllUnits ? units.map((u) => u.id) : [selectedUnitId]).join(',')
   const [lineChecks, setLineChecks] = useState<{ key: string; data: BoardCheckData } | null>(null)
   useEffect(() => {
@@ -285,7 +293,13 @@ export function AttendanceBoard({
   const lineData = isCheckTarget && lineChecks?.key === boardKey ? lineChecks.data : null
   const lineProgressOf = (res: Reservation) =>
     lineData && res.status !== 'cancel_waiting'
-      ? boardCheckProgress(lineData, res.unit_id, res.child_id, attOf(res))
+      ? boardCheckProgress(lineData, res.unit_id, res.child_id, attOf(res), {
+          date,
+          today: getTodayJST(),
+          nowHHMM,
+          plan: scheduleDefaultsByKey[unitChildKey(res.unit_id, res.child_id)],
+          rsv: null,
+        })
       : null
   const scrollToRow = (key: string) =>
     document.getElementById(`att-row-${key}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })

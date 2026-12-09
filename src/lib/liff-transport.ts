@@ -18,10 +18,15 @@ import {
   type TransportAttendanceRow,
   type TransportReservationRow,
 } from '@/lib/transport-rows'
+import { getTodayJST } from '@/lib/utils'
 import {
   CHECK_SELECT,
   checkProgress,
+  isCheckConsistent,
   neededKinds,
+  newestCheck,
+  nowJstHHMM,
+  plannedTimeOf,
   toCheckView,
   type CheckAttendance,
   type CheckRow,
@@ -92,6 +97,8 @@ export async function loadLiffTransport(
   adminClient: SupabaseClient,
   staffMemberId: string,
   date: string,
+  /** 確かめのスクリプト用。ふだんは今の日本時間 */
+  clock: { today?: string; nowHHMM?: string } = {},
 ): Promise<LiffTransportData> {
   const { data: unitsRaw } = await adminClient.from('units').select('id, name').order('name')
   const units = (unitsRaw ?? []) as { id: string; name: string }[]
@@ -175,12 +182,34 @@ export async function loadLiffTransport(
   const vehicleName = new Map(((vehiclesRaw ?? []) as { id: string; name: string }[]).map((v) => [v.id, v.name]))
   const staffName = new Map(((staffRaw ?? []) as { id: string; name: string }[]).map((s) => [s.id, s.name]))
 
-  // 有効なチェック（取り消されていないもの）。`${unitId}|${childId}` → kind → チェック
-  const checksByKey = new Map<string, Map<string, CheckView>>()
+  const attendanceByKey = new Map(
+    ((attendanceRaw ?? []) as unknown as (TransportAttendanceRow & CheckAttendance)[]).map((a) => [
+      unitChildKey(a.unit_id, a.child_id),
+      a,
+    ]),
+  )
+  // 便に入っている向き。`${unitId}|${childId}` → pickup / dropoff
+  const tripDirs = new Map<string, Set<string>>()
+  for (const r of rows) {
+    const key = unitChildKey(r.unitId, r.childId)
+    const set = tripDirs.get(key) ?? new Set<string>()
+    set.add(r.direction)
+    tripDirs.set(key, set)
+  }
+
+  // 有効なチェック（取り消されていないもの）。今の記録と食い違う古いチェックは有効として扱わない
+  // （次に押したときにサーバーが閉じる）。取り消せるのは子ごとにいちばん新しいものだけ
+  const checkRowsByKey = new Map<string, CheckRow[]>()
   for (const c of (checksRaw ?? []) as unknown as CheckRow[]) {
     const key = unitChildKey(c.unit_id, c.child_id)
-    const m = checksByKey.get(key) ?? new Map<string, CheckView>()
-    m.set(c.kind, toCheckView(c, staffName.get(c.staff_member_id) ?? null))
+    if (!isCheckConsistent(c.kind, attendanceByKey.get(key), tripDirs.get(key) ?? new Set())) continue
+    checkRowsByKey.set(key, [...(checkRowsByKey.get(key) ?? []), c])
+  }
+  const checksByKey = new Map<string, Map<string, CheckView>>()
+  for (const [key, list] of checkRowsByKey) {
+    const newestId = newestCheck(list)?.id
+    const m = new Map<string, CheckView>()
+    for (const c of list) m.set(c.kind, toCheckView(c, (c.staff_member_id ? staffName.get(c.staff_member_id) : null) ?? null, c.id === newestId))
     checksByKey.set(key, m)
   }
   const checkOf = (unitId: string, childId: string, kind: string) =>
@@ -253,28 +282,30 @@ export async function loadLiffTransport(
     arrivedByTrip: !!checkOf(c.unitId, c.childId, 'pickup'),
   }))
 
-  // 未チェックの数（パソコンの出席管理と同じ数え方・@/lib/liff-check-rules）
-  const attendanceByKey = new Map(
-    ((attendanceRaw ?? []) as unknown as (TransportAttendanceRow & CheckAttendance)[]).map((a) => [
-      unitChildKey(a.unit_id, a.child_id),
-      a,
-    ]),
+  // 未チェックの数（パソコンの出席管理と同じ数え方・@/lib/liff-check-rules）。
+  // 今日は、その押し方の予定の時刻を過ぎたものだけ数える
+  const rsvByKey = new Map(
+    ((reservationsRaw ?? []) as { child_id: string; unit_id: string; pickup_time: string | null; dropoff_time: string | null }[]).map(
+      (r) => [unitChildKey(r.unit_id, r.child_id), r],
+    ),
   )
-  const tripDirs = new Map<string, Set<string>>()
-  for (const r of rows) {
-    const key = unitChildKey(r.unitId, r.childId)
-    const set = tripDirs.get(key) ?? new Set<string>()
-    set.add(r.direction)
-    tripDirs.set(key, set)
-  }
+  const today = clock.today ?? getTodayJST()
+  const nowHHMM = clock.nowHHMM ?? nowJstHHMM()
   const expectedKeys = new Set<string>([...tripDirs.keys(), ...noTransport.map((c) => unitChildKey(c.unitId, c.childId))])
   let uncheckedCount = 0
   for (const key of expectedKeys) {
     const dirs = tripDirs.get(key) ?? new Set<string>()
+    const att = attendanceByKey.get(key)
     const progress = checkProgress(
       neededKinds(dirs.has('pickup'), dirs.has('dropoff')),
       new Set(checksByKey.get(key)?.keys() ?? []),
-      attendanceByKey.get(key),
+      att,
+      {
+        date,
+        today,
+        nowHHMM,
+        plannedTime: (kind) => plannedTimeOf(kind, att, scheduleDefaults[key], rsvByKey.get(key) ?? null),
+      },
     )
     if (progress && progress.missing > 0) uncheckedCount++
   }

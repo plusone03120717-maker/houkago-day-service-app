@@ -43,7 +43,7 @@ type Body = {
 export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as Body
-    const auth = await resolveCheckStaff(adminClient, body.accessToken)
+    const auth = await resolveCheckStaff(adminClient, body.accessToken, { checkChannel: true })
     if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status })
     const today = getTodayJST()
 

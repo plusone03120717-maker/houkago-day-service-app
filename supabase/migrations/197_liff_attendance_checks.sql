@@ -29,13 +29,16 @@ CREATE TABLE IF NOT EXISTS liff_attendance_checks (
   adjusted boolean NOT NULL DEFAULT false,
   -- 欠席の理由など（欠席にしたときだけ）
   note text,
-  staff_member_id uuid NOT NULL REFERENCES staff_members(id),
-  user_id uuid REFERENCES users(id),
-  -- 変えた列の押す前の値。押したときに記録の行を新しく作ったときは null
+  -- 押した人。スタッフ・ユーザーを消しても記録は残す（空にする）。消す前の確かめは retire.ts の STAFF_REFS
+  staff_member_id uuid REFERENCES staff_members(id) ON DELETE SET NULL,
+  user_id uuid REFERENCES users(id) ON DELETE SET NULL,
+  -- 変えた列の押す前の値。押したときに記録の行を新しく作ったときは
+  -- {"_created": true, "_columns": [...]}（取り消しでは行を消さず、予定に戻して書いた列を空にする）
   before jsonb,
   created_at timestamptz NOT NULL DEFAULT now(),
   undone_at timestamptz,
-  undone_by uuid REFERENCES staff_members(id)
+  -- 取り消した人。記録と食い違って自動で閉じたときは null
+  undone_by uuid REFERENCES staff_members(id) ON DELETE SET NULL
 );
 
 -- 同じ子・同じ日・同じ押し方で、取り消されていないものは1つだけ（二重押しを止める）

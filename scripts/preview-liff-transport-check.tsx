@@ -17,7 +17,7 @@ const ctl = (canPress: boolean): CheckController => ({
   canPress, busy: null, recent: new Set(['u|a2|pickup']),
   record: () => {}, undo: () => {}, openAdjust: () => {}, openMenu: () => {}, sheets: null,
 })
-const cv = (kind: CheckView['kind'], t: string | null, adjusted = false): CheckView => ({ id: kind + t, kind, shownTime: t, plannedTime: t, adjusted, staffName: '佐藤', note: null })
+const cv = (kind: CheckView['kind'], t: string | null, adjusted = false): CheckView => ({ id: kind + t, kind, shownTime: t, plannedTime: t, adjusted, staffName: '佐藤', note: null, canUndo: true })
 const kid = (id: string, name: string, dir: 'pickup' | 'dropoff', loc: string, extra: Partial<LiffTransportTrip['children'][0]> = {}) => ({
   childId: id, unitId: 'u', direction: dir, name, course: 'day' as const, time: '14:30', location: loc, isDaytime: false, isAbsent: false, check: null, absentCheck: null, ...extra,
 })

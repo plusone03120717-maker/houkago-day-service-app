@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Car, MapPin, User, Home, AlertTriangle, MoreHorizontal, Loader2, X } from 'lucide-react'
 import type { LiffTransportTrip, LiffTripChild, LiffNoTransportEntry, LiffTransportData } from '@/lib/liff-transport'
 import { CHECK_LABEL, type CheckView, type RecordKind } from '@/lib/liff-check-rules'
@@ -99,7 +99,11 @@ export function useCheckController(accessToken: string, date: string, today: str
     return () => clearTimeout(t)
   }, [error])
 
+  // 二重送信を止める（state の busy は次の描画まで変わらないので、すばやい2回押しは ref で止める）
+  const inFlight = useRef(false)
   const post = async (busyKey: string, body: Record<string, unknown>): Promise<boolean> => {
+    if (inFlight.current) return false
+    inFlight.current = true
     setBusy(busyKey)
     setError(null)
     try {
@@ -120,6 +124,7 @@ export function useCheckController(accessToken: string, date: string, today: str
       setError('通信できませんでした。電波のよい所でもう一度押してください')
       return false
     } finally {
+      inFlight.current = false
       setBusy(null)
     }
   }
@@ -339,7 +344,7 @@ function PressButton({ ctl, target, kind, disabled }: {
 }
 
 /** 押したあとの緑の印（押すと時刻を直せる）と「取り消す」 */
-function DoneMark({ ctl, check, name, canUndo = true }: { ctl: CheckController; check: CheckView; name: string; canUndo?: boolean }) {
+function DoneMark({ ctl, check, name }: { ctl: CheckController; check: CheckView; name: string }) {
   return (
     <span className="flex flex-col items-end leading-tight">
       <button
@@ -350,7 +355,8 @@ function DoneMark({ ctl, check, name, canUndo = true }: { ctl: CheckController; 
       >
         ✓ {CHECK_LABEL[check.kind]} {check.shownTime}{check.adjusted && ' ✎'}
       </button>
-      {ctl.canPress && canUndo && (
+      {/* 取り消せるのは、その子のいちばん新しいチェックだけ（古い順に戻すと記録が食い違う） */}
+      {ctl.canPress && check.canUndo && (
         <button
           type="button"
           disabled={ctl.busy !== null}
@@ -399,7 +405,7 @@ function TripChildRow({ ctl, c }: { ctl: CheckController; c: LiffTripChild }) {
         {c.isAbsent ? (
           <>
             <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-50 text-red-500">欠席</span>
-            {c.absentCheck && ctl.canPress && (
+            {c.absentCheck?.canUndo && ctl.canPress && (
               <button type="button" disabled={ctl.busy !== null} onClick={() => ctl.undo(c.absentCheck!)} className="text-[10px] text-gray-500 underline">
                 取り消す
               </button>
@@ -514,7 +520,7 @@ function NoTransportRow({ ctl, c, showCourse }: { ctl: CheckController; c: LiffN
   const needArrive = c.pickup !== 'trip'
   const needLeave = c.dropoff !== 'trip'
   const arrived = needArrive ? !!c.arrive : c.arrivedByTrip
-  const undoChange = c.toParentPickup ?? c.toParentDropoff
+  const undoChange = [c.toParentPickup, c.toParentDropoff].find((x) => x?.canUndo) ?? null
   return (
     <li className="flex items-center gap-2 py-2 min-h-[48px]">
       <div className="min-w-0">
@@ -532,7 +538,7 @@ function NoTransportRow({ ctl, c, showCourse }: { ctl: CheckController; c: LiffN
               {t.text}
             </span>
           ))}
-          {undoChange && ctl.canPress && !c.isAbsent && (
+          {undoChange?.canUndo && ctl.canPress && !c.isAbsent && (
             <button type="button" disabled={ctl.busy !== null} onClick={() => ctl.undo(undoChange)} className="text-[10px] text-gray-500 underline">
               変更を取り消す
             </button>
@@ -543,7 +549,7 @@ function NoTransportRow({ ctl, c, showCourse }: { ctl: CheckController; c: LiffN
         {c.isAbsent ? (
           <>
             <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-50 text-red-500">欠席</span>
-            {c.absentCheck && ctl.canPress && (
+            {c.absentCheck?.canUndo && ctl.canPress && (
               <button type="button" disabled={ctl.busy !== null} onClick={() => ctl.undo(c.absentCheck!)} className="text-[10px] text-gray-500 underline">
                 取り消す
               </button>
@@ -552,7 +558,7 @@ function NoTransportRow({ ctl, c, showCourse }: { ctl: CheckController; c: LiffN
         ) : (
           <>
             {needArrive && (c.arrive
-              ? <DoneMark ctl={ctl} check={c.arrive} name={c.name} canUndo={!c.leave} />
+              ? <DoneMark ctl={ctl} check={c.arrive} name={c.name} />
               : ctl.canPress && <PressButton ctl={ctl} target={c} kind="arrive" />)}
             {needLeave && (c.leave
               ? <DoneMark ctl={ctl} check={c.leave} name={c.name} />

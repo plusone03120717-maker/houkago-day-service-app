@@ -15,8 +15,12 @@ import {
   buildAdjustPatch,
   buildRecordPlan,
   checkProgress,
+  isAdjustableTime,
   neededKinds,
+  nowJstHHMM,
+  plannedTimeOf,
   type CheckAttendance,
+  type RecordKind,
 } from '../src/lib/liff-check-rules'
 import type { ScheduleDefaults } from '../src/lib/schedule-defaults'
 
@@ -170,6 +174,39 @@ async function pureChecks() {
     // 欠席は数えない
     assert.equal(checkProgress(['pickup', 'dropoff'], new Set(), { status: 'absent' }), null)
   })
+
+  await check('今日の予定の時刻前は未チェックに数えない・使い始めの日より前と先の日は数えない', () => {
+    const p = plan()
+    const att: CheckAttendance = { status: 'scheduled' }
+    const when = (date: string, now: string) => ({
+      date,
+      today: '2026-12-15',
+      nowHHMM: now,
+      plannedTime: (kind: RecordKind) => plannedTimeOf(kind, att, p, null),
+    })
+    // 乗った＝お迎え出発 14:20、送った＝お送り到着 17:10、来た＝利用開始 14:30、帰った＝利用終了 17:00
+    assert.equal(plannedTimeOf('pickup', att, p, null), '14:20')
+    assert.equal(plannedTimeOf('dropoff', att, p, null), '17:10')
+    assert.equal(plannedTimeOf('arrive', att, p, null), '14:30')
+    assert.equal(plannedTimeOf('leave', att, p, null), '17:00')
+    assert.equal(checkProgress(['pickup', 'dropoff'], new Set(), att, when('2026-12-15', '14:00'))?.missing, 0)
+    assert.equal(checkProgress(['pickup', 'dropoff'], new Set(), att, when('2026-12-15', '14:25'))?.missing, 1)
+    assert.equal(checkProgress(['arrive', 'leave'], new Set(), att, when('2026-12-15', '17:05'))?.missing, 2)
+    // 前の日は時刻に関係なく数える
+    assert.equal(checkProgress(['pickup', 'dropoff'], new Set(), att, when('2026-12-14', '08:00'))?.missing, 2)
+    // 予定の時刻がなければ数える
+    const none = { ...when('2026-12-15', '08:00'), plannedTime: () => null }
+    assert.equal(checkProgress(['arrive', 'leave'], new Set(), att, none)?.missing, 2)
+    // 使い始めの日（2026-12-10）より前・先の日は数えない
+    assert.equal(checkProgress(['arrive', 'leave'], new Set(), att, when('2026-12-09', '23:00')), null)
+    assert.equal(checkProgress(['arrive', 'leave'], new Set(), att, when('2026-12-16', '23:00')), null)
+  })
+
+  await check('時刻を直す形（時 00〜23・分は5の倍数）と、0時台の日本時間', () => {
+    for (const t of ['00:00', '09:05', '23:55']) assert.ok(isAdjustableTime(t), t)
+    for (const t of ['24:00', '14:33', '9:05', '14:60', '']) assert.ok(!isAdjustableTime(t), t)
+    assert.equal(nowJstHHMM(new Date('2026-12-09T15:05:00Z')), '00:05')
+  })
 }
 
 // =====================================================
@@ -209,7 +246,7 @@ async function dbChecks() {
   const staff = { staffMemberId: staffRow.id as string, userId: (staffRow.user_id as string | null) ?? null, name: staffRow.name as string }
 
   const created = { children: [] as string[], schedules: [] as string[] }
-  const mkChild = async (name: string) => {
+  const mkChild = async (name: string, withPlan = true) => {
     const { data, error } = await admin
       .from('children')
       .insert({ name: `【検証】${name}`, birth_date: '2018-04-01', gender: 'male', is_active: true })
@@ -217,7 +254,7 @@ async function dbChecks() {
       .single()
     if (error) throw error
     created.children.push(data.id)
-    await admin.from('usage_plans').insert({
+    if (withPlan) await admin.from('usage_plans').insert({
       child_id: data.id, unit_id: unitId, day_of_week: [dow], start_date: '2031-01-01', is_active: true,
       transport_type: 'both', pickup_time: '14:20', dropoff_time: '17:00',
       service_start_time: '14:30', service_end_time: '17:00',
@@ -229,11 +266,22 @@ async function dbChecks() {
     return data as Record<string, string | null> | null
   }
   const t = (v: string | null | undefined) => (v ? v.slice(0, 5) : null)
+  // 「今日」は検証の日・時刻は夜（予定の時刻をすべて過ぎたあと）として数える
+  const clock = { today: date, nowHHMM: '23:59' }
+  const sameAs = (row: Record<string, string | null> | null, orig: Record<string, string | null> | null) => {
+    for (const k of Object.keys(orig ?? {})) {
+      if (k === 'updated_at') continue
+      assert.equal(row?.[k], orig?.[k], k)
+    }
+  }
 
   try {
     const childA = await mkChild('便の子')
     const childB = await mkChild('送迎なしの子')
     const childC = await mkChild('欠席・保護者送迎の子')
+    const childD = await mkChild('計画だけの子')
+    const childE = await mkChild('行がある便の子')
+    const childF = await mkChild('予定にない子', false)
 
     // 便を作る（お迎え・お送り）。A と C を乗せる
     const mkSchedule = async (direction: 'pickup' | 'dropoff') => {
@@ -251,6 +299,9 @@ async function dbChecks() {
       { schedule_id: dropoffSched, child_id: childA, sort_order: 0, pickup_location: '自宅' },
       { schedule_id: pickupSched, child_id: childC, sort_order: 1, pickup_location: '検証小' },
       { schedule_id: dropoffSched, child_id: childC, sort_order: 1, pickup_location: '自宅' },
+      { schedule_id: pickupSched, child_id: childD, sort_order: 2, pickup_location: '検証小' },
+      { schedule_id: pickupSched, child_id: childE, sort_order: 3, pickup_location: '検証小' },
+      { schedule_id: dropoffSched, child_id: childE, sort_order: 3, pickup_location: '自宅' },
     ])
     // C は送迎管理で時刻・運転手が入った状態（予定のまま）。B は送迎なし
     await admin.from('daily_attendance').insert({
@@ -260,12 +311,19 @@ async function dbChecks() {
       service_start_time: '14:40', check_in_time: '14:40', service_end_time: '17:00', check_out_time: '17:00',
     })
     await admin.from('daily_attendance').insert({ child_id: childB, unit_id: unitId, date, status: 'scheduled', pickup_type: 'none' })
+    await admin.from('daily_attendance').insert({
+      child_id: childE, unit_id: unitId, date, status: 'scheduled', pickup_type: 'both',
+      pickup_departure_time: '14:25', pickup_arrival_time: '14:35',
+      dropoff_departure_time: '17:00', dropoff_arrival_time: '17:10',
+      service_start_time: '14:35', check_in_time: '14:35', service_end_time: '17:00', check_out_time: '17:00',
+    })
+    const originalE = await att(childE)
     const { data: rsvC } = await admin.from('usage_reservations')
       .insert({ child_id: childC, unit_id: unitId, date, status: 'reserved' }).select('id').single()
     const originalC = await att(childC)
     const originalB = await att(childB)
 
-    const before = await loadLiffTransport(admin, staff.staffMemberId, date)
+    const before = await loadLiffTransport(admin, staff.staffMemberId, date, clock)
 
     await check('[DB] 全体タブのデータに子ども・ユニット・向きが入り、送迎なしの子はユニットごと', () => {
       const a = before.trips.flatMap((tr) => tr.children).filter((c) => c.childId === childA)
@@ -291,7 +349,8 @@ async function dbChecks() {
       assert.equal(t(row?.service_start_time), '14:30')
       assert.equal(t(row?.service_end_time), '17:00')
       assert.equal(row?.pickup_type, 'pickup_only')
-      assert.equal(r.ok && r.check?.before, null)
+      // 行を作った印（取り消しでは行を消さずに予定へ戻す）
+      assert.equal((r.ok && (r.check?.before as { _created?: boolean } | null))?._created, true)
       assert.equal(r.ok && r.check?.staff_member_id, staff.staffMemberId)
     })
 
@@ -301,6 +360,13 @@ async function dbChecks() {
     })
 
     const { data: pickupCheckA } = await admin.from('liff_attendance_checks').select('id').eq('child_id', childA).eq('kind', 'pickup').is('undone_at', null).single()
+
+    await check('[DB] 時刻を直すのは 00:00〜23:55 の5分きざみだけ', async () => {
+      for (const time of ['14:33', '24:00', 'ab:cd']) {
+        const r = await adjustCheck(admin, staff, { checkId: pickupCheckA!.id, time, today })
+        assert.equal(!r.ok && r.status, 400, time)
+      }
+    })
 
     await check('[DB] 時刻を直す：＋5分で出発・到着・利用開始がずれ、✎（adjusted）が付く', async () => {
       const r = await adjustCheck(admin, staff, { checkId: pickupCheckA!.id, time: '14:25', today })
@@ -323,15 +389,24 @@ async function dbChecks() {
     })
 
     await check('[DB] 未チェックの数：A の乗った・送ったがそろうと1人減る', async () => {
-      const after = await loadLiffTransport(admin, staff.staffMemberId, date)
+      const after = await loadLiffTransport(admin, staff.staffMemberId, date, clock)
       assert.equal(after.uncheckedCount, before.uncheckedCount - 1)
       const a = after.trips.flatMap((tr) => tr.children).filter((c) => c.childId === childA)
       assert.ok(a.every((c) => c.check !== null))
     })
 
-    await check('[DB] 取り消し（送った→乗った）で押す前に戻り、作った行は消える', async () => {
+    await check('[DB] 行なし：乗った→送ったを古い順に取り消すと止まる。新しい順なら戻り、行は消さず予定に戻る。日誌は残る', async () => {
       const { data: checks } = await admin.from('liff_attendance_checks').select('id, kind').eq('child_id', childA).is('undone_at', null)
       const drop = checks!.find((c) => c.kind === 'dropoff')!
+      const rowA = await att(childA)
+      const { data: rec, error: recError } = await admin
+        .from('daily_records')
+        .insert({ attendance_id: rowA!.id, content: '【検証】日誌' })
+        .select('id')
+        .single()
+      if (recError) throw recError
+      const old = await undoCheck(admin, staff, { checkId: pickupCheckA!.id, today })
+      assert.equal(!old.ok && old.status, 409)
       const r1 = await undoCheck(admin, staff, { checkId: drop.id, today })
       assert.ok(r1.ok)
       const mid = await att(childA)
@@ -341,8 +416,31 @@ async function dbChecks() {
       const again = await undoCheck(admin, staff, { checkId: drop.id, today })
       assert.equal(!again.ok && again.status, 409)
       const r2 = await undoCheck(admin, staff, { checkId: pickupCheckA!.id, today })
-      assert.ok(r2.ok)
-      assert.equal(await att(childA), null)
+      assert.ok(r2.ok, !r2.ok ? r2.error : '')
+      const row = await att(childA)
+      assert.ok(row, '行は消さない')
+      assert.equal(row?.status, 'scheduled')
+      for (const k of ['pickup_departure_time', 'pickup_arrival_time', 'service_start_time', 'service_end_time', 'check_in_time', 'check_out_time']) {
+        assert.equal(row?.[k], null, k)
+      }
+      assert.equal(row?.pickup_type, 'none')
+      const { data: kept } = await admin.from('daily_records').select('id').eq('id', rec.id)
+      assert.equal(kept?.length, 1, '日誌が残る')
+    })
+
+    await check('[DB] 行あり：乗った→送ったを古い順に取り消すと止まる。新しい順なら元の値・元の status に戻る', async () => {
+      const p = await recordCheck(admin, staff, { childId: childE, unitId, date, today, kind: 'pickup' })
+      assert.ok(p.ok, !p.ok ? p.error : '')
+      const d = await recordCheck(admin, staff, { childId: childE, unitId, date, today, kind: 'dropoff' })
+      assert.ok(d.ok, !d.ok ? d.error : '')
+      assert.equal((await att(childE))?.status, 'attended')
+      const old = await undoCheck(admin, staff, { checkId: p.ok ? p.check!.id : '', today })
+      assert.equal(!old.ok && old.status, 409)
+      assert.ok((await undoCheck(admin, staff, { checkId: d.ok ? d.check!.id : '', today })).ok)
+      assert.ok((await undoCheck(admin, staff, { checkId: p.ok ? p.check!.id : '', today })).ok)
+      const row = await att(childE)
+      assert.equal(row?.status, 'scheduled')
+      sameAs(row, originalE)
     })
 
     await check('[DB] 帰ったは来たのあと。来たの取り消しは帰ったのあと。取り消すと元の行に戻る', async () => {
@@ -366,6 +464,31 @@ async function dbChecks() {
       }
     })
 
+    await check('[DB] パソコンで欠席にしたあとの「来た」の取り消しは止まり、そのチェックは閉じる', async () => {
+      const arrive = await recordCheck(admin, staff, { childId: childB, unitId, date, today, kind: 'arrive' })
+      assert.ok(arrive.ok, !arrive.ok ? arrive.error : '')
+      await admin.from('daily_attendance').update({ status: 'absent', absence_reason: '体調不良' }).eq('child_id', childB).eq('unit_id', unitId).eq('date', date)
+      const u = await undoCheck(admin, staff, { checkId: arrive.ok ? arrive.check!.id : '', today })
+      assert.equal(!u.ok && u.status, 409)
+      assert.ok(!u.ok && /欠席/.test(u.error))
+      assert.equal((await att(childB))?.status, 'absent', '欠席のまま')
+      const { data: closed } = await admin.from('liff_attendance_checks').select('undone_at').eq('id', arrive.ok ? arrive.check!.id : '').single()
+      assert.ok(closed?.undone_at, '食い違う古いチェックは閉じる')
+      // 元に戻す（パソコンで欠席を戻した形）
+      const { id: _id, created_at: _c, updated_at: _u, ...orig } = originalB ?? {}
+      void _id; void _c; void _u
+      await admin.from('daily_attendance').update(orig).eq('child_id', childB).eq('unit_id', unitId).eq('date', date)
+      sameAs(await att(childB), originalB)
+    })
+
+    await check('[DB] その日の予定（計画・予約）も出席の行もない子は押せない', async () => {
+      const r = await recordCheck(admin, staff, { childId: childF, unitId, date, today, kind: 'arrive' })
+      assert.equal(!r.ok && r.status, 400)
+      const c = await changeCheck(admin, staff, { childId: childF, unitId, date, today, kind: 'absent' })
+      assert.equal(!c.ok && c.status, 400)
+      assert.equal(await att(childF), null)
+    })
+
     await check('[DB] 急な欠席：出席管理の欠席と同じ形。欠席の子は押せない。取り消すと元に戻る', async () => {
       const r = await changeCheck(admin, staff, { childId: childC, unitId, date, today, kind: 'absent', reason: '発熱' })
       assert.ok(r.ok, !r.ok ? r.error : '')
@@ -377,7 +500,7 @@ async function dbChecks() {
       assert.equal(row?.service_start_time, null)
       const press = await recordCheck(admin, staff, { childId: childC, unitId, date, today, kind: 'pickup' })
       assert.equal(!press.ok && press.status, 409)
-      const view = await loadLiffTransport(admin, staff.staffMemberId, date)
+      const view = await loadLiffTransport(admin, staff.staffMemberId, date, clock)
       const inTrip = view.trips.flatMap((tr) => tr.children).find((c) => c.childId === childC)
       assert.ok(inTrip?.isAbsent && inTrip.absentCheck, '便に「欠席」と取り消しが出る')
       assert.equal(view.uncheckedCount, before.uncheckedCount - 1, '欠席は未チェックに数えない')
@@ -403,7 +526,7 @@ async function dbChecks() {
       assert.equal(details?.length, 0)
       const { data: rsv } = await admin.from('usage_reservations').select('transport_type').eq('id', rsvC!.id).single()
       assert.equal(rsv?.transport_type, 'dropoff_only')
-      const view = await loadLiffTransport(admin, staff.staffMemberId, date)
+      const view = await loadLiffTransport(admin, staff.staffMemberId, date, clock)
       const entry = view.noTransport.find((c) => c.childId === childC)
       assert.ok(entry && entry.pickup === 'none' && entry.dropoff === 'trip' && entry.toParentPickup)
       // 来たを押すと、取り消しは来たのあと
@@ -446,6 +569,50 @@ async function dbChecks() {
         if (k === 'updated_at') continue
         assert.equal(restored?.[k], originalC?.[k], k)
       }
+    })
+
+    await check('[DB] 計画だけ（予約なし）の子の保護者のお迎えへの変更：その日の上書きで区分を狭め、取り消すと戻る', async () => {
+      const { fetchScheduleDefaults } = await import('../src/lib/schedule-defaults')
+      type Sd = Parameters<typeof fetchScheduleDefaults>[0]
+      const typeOf = async () => (await fetchScheduleDefaults(admin as unknown as Sd, unitId, date, childD))[childD]?.transportType
+      const { data: planD } = await admin.from('usage_plans').select('id').eq('child_id', childD).single()
+      const overrides = async () =>
+        ((await admin.from('usage_plan_date_overrides').select('id, transport_type').eq('plan_id', planD!.id).eq('date', date)).data ?? [])
+      const inTrip = async () =>
+        ((await admin.from('transport_details').select('id').eq('schedule_id', pickupSched).eq('child_id', childD)).data ?? []).length
+
+      // 上書きがない日：上書きを作り、取り消すと消す
+      const r = await changeCheck(admin, staff, { childId: childD, unitId, date, today, kind: 'to_parent_pickup' })
+      assert.ok(r.ok, !r.ok ? r.error : '')
+      assert.equal(await typeOf(), 'dropoff_only')
+      assert.equal(await inTrip(), 0)
+      assert.equal((await overrides()).length, 1)
+      const u = await undoCheck(admin, staff, { checkId: r.ok ? r.check!.id : '', today })
+      assert.ok(u.ok, !u.ok ? u.error : '')
+      assert.equal(await typeOf(), 'both')
+      assert.equal(await inTrip(), 1)
+      assert.equal((await overrides()).length, 0)
+
+      // 上書きがある日：区分だけ変え、取り消すと前の値に戻す（行は残す）
+      await admin.from('usage_plan_date_overrides').insert({
+        plan_id: planD!.id, date, transport_type: 'both', pickup_location_type: 'school', dropoff_location_type: 'home', pickup_time: '14:20',
+      })
+      const r2 = await changeCheck(admin, staff, { childId: childD, unitId, date, today, kind: 'to_parent_pickup' })
+      assert.ok(r2.ok, !r2.ok ? r2.error : '')
+      assert.equal(await typeOf(), 'dropoff_only')
+      const u2 = await undoCheck(admin, staff, { checkId: r2.ok ? r2.check!.id : '', today })
+      assert.ok(u2.ok, !u2.ok ? u2.error : '')
+      const ov = await overrides()
+      assert.deepEqual(ov.map((o) => o.transport_type), ['both'])
+      assert.equal(await inTrip(), 1)
+      await admin.from('usage_plan_date_overrides').delete().eq('plan_id', planD!.id)
+    })
+
+    await check('[DB] 今日の予定の時刻より前は未チェックに数えない', async () => {
+      const early = await loadLiffTransport(admin, staff.staffMemberId, date, { today: date, nowHHMM: '13:00' })
+      const late = await loadLiffTransport(admin, staff.staffMemberId, date, clock)
+      assert.ok(late.uncheckedCount > 0)
+      assert.equal(early.uncheckedCount, 0)
     })
 
     await check('[DB] 取り消し・直しも今日の分だけ', async () => {

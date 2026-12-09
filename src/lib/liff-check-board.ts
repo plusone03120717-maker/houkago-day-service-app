@@ -1,5 +1,16 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { checkProgress, neededKinds, CHECK_LABEL, type CheckAttendance, type CheckProgress } from '@/lib/liff-check-rules'
+import type { ScheduleDefaults } from '@/lib/schedule-defaults'
+import {
+  checkProgress,
+  isCheckConsistent,
+  neededKinds,
+  plannedTimeOf,
+  CHECK_LABEL,
+  type CheckAttendance,
+  type CheckKind,
+  type CheckProgress,
+  type CheckReservation,
+} from '@/lib/liff-check-rules'
 
 /**
  * パソコンの出席管理に出す、スタッフ LINE の送迎チェックの印（2026-12-09）。
@@ -7,6 +18,8 @@ import { checkProgress, neededKinds, CHECK_LABEL, type CheckAttendance, type Che
  *  - 今日と過去の日で、来る予定（または出席）なのに、その日に要るチェック（便の向きは乗った／送った、
  *    便のない向きは来た／帰った）が欠けている子は赤の「未チェック」
  *  - 出席（status='attended'）で該当の時刻が入っていれば、パソコンで入れたものとして「PC で入力」
+ *  - 数えるのは LIFF_CHECK_START_DATE から。今日は、その押し方の予定の時刻を過ぎたものだけ
+ *  - 今の記録と食い違う古いチェック（パソコンで欠席にした・便に戻した）は有効として扱わない
  * 数え方は LINE の全体タブと同じ（@/lib/liff-check-rules の checkProgress）。
  */
 
@@ -52,16 +65,25 @@ export async function loadBoardCheckData(supabase: SupabaseClient<any, any, any>
   return { kindsByKey, tripDirsByKey }
 }
 
-/** 1人（1ユニット）の印。欠席・キャンセル待ちは null */
+/** 1人（1ユニット）の印。欠席・数えない日は null */
 export function boardCheckProgress(
   data: BoardCheckData,
   unitId: string,
   childId: string,
-  att: CheckAttendance | null | undefined
+  att: CheckAttendance | null | undefined,
+  when: { date: string; today: string; nowHHMM: string; plan: ScheduleDefaults | null | undefined; rsv: CheckReservation }
 ): CheckProgress | null {
   const key = `${unitId}|${childId}`
   const dirs = data.tripDirsByKey.get(key) ?? new Set<string>()
-  return checkProgress(neededKinds(dirs.has('pickup'), dirs.has('dropoff')), data.kindsByKey.get(key) ?? new Set(), att)
+  const kinds = new Set(
+    [...(data.kindsByKey.get(key) ?? [])].filter((k) => isCheckConsistent(k as CheckKind, att, dirs)),
+  )
+  return checkProgress(neededKinds(dirs.has('pickup'), dirs.has('dropoff')), kinds, att, {
+    date: when.date,
+    today: when.today,
+    nowHHMM: when.nowHHMM,
+    plannedTime: (kind) => plannedTimeOf(kind, att, when.plan, when.rsv),
+  })
 }
 
 /** 欠けているチェックの名前（「乗った・帰った」） */
