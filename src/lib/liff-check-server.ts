@@ -5,6 +5,7 @@ import { isRetiredOn } from '@/lib/retired'
 import { getTodayJST } from '@/lib/utils'
 import { fetchScheduleDefaults, pickPrimaryPlanPerChild, type ScheduleDefaults } from '@/lib/schedule-defaults'
 import { isAttendedWithoutTime } from '@/lib/attendance-safeguards'
+import { decideDropoffLocation, decidePickupLocation } from '@/lib/pickup-location'
 import {
   ABSENT_COLUMNS,
   CHECK_ATTENDANCE_SELECT,
@@ -152,7 +153,8 @@ async function settleChecks(
   const active = await activeChecks(admin, childId, unitId, date)
   if (active.length === 0) return active
   const dirs = await tripDirsOf(admin, childId, unitId, date)
-  const stale = active.filter((c) => !isCheckConsistent(c.kind, att, dirs))
+  // before がまだ null のチェックは、ほかの人が書いている途中（押した直後）。閉じない（同時押しで相手の ✓ を消さない）
+  const stale = active.filter((c) => c.before !== null && !isCheckConsistent(c.kind, att, dirs))
   if (stale.length === 0) return active
   await admin
     .from('liff_attendance_checks')
@@ -329,7 +331,11 @@ export async function changeCheck(
     // 書く直前に読み直す
     const fresh = await readAttendance(admin, childId, unitId, date)
     const before = fresh ? beforeOf(fresh, patch) : createdBefore(Object.keys(patch))
-    await admin.from('liff_attendance_checks').update({ before }).eq('id', inserted.row.id)
+    const { error: beforeError } = await admin.from('liff_attendance_checks').update({ before }).eq('id', inserted.row.id)
+    if (beforeError) {
+      await admin.from('liff_attendance_checks').delete().eq('id', inserted.row.id)
+      return fail(500, `欠席にできませんでした: ${beforeError.message}`)
+    }
     const writeError = await writeAttendance(admin, fresh, { childId, unitId, date }, patch)
     if (writeError) {
       await admin.from('liff_attendance_checks').delete().eq('id', inserted.row.id)
@@ -374,13 +380,27 @@ export async function changeCheck(
       }
     } else {
       // 新しく作る上書きは、その日の予定（時刻・場所）を写して区分だけ変える。
-      // 時刻のない 'none' はキャンセルの印として読み飛ばされる（isCancelMarkerOverride）ため、時刻も入れる
+      // 時刻のない 'none' はキャンセルの印として読み飛ばされる（isCancelMarkerOverride）ため、時刻も入れる。
+      // 場所は、送迎管理と同じ決め方（@/lib/pickup-location）でその日（曜日別設定・土日祝）に決まるもの
+      const loc = {
+        date,
+        dayPlanType: found.plan.pickup_location_type,
+        cancelled: false,
+        overrideType: null,
+        daySettingType: found.daySetting?.pickup_location_type ?? null,
+        reservation: null,
+        fallbackPlanType: undefined,
+      }
       const row = {
         plan_id: found.plan.id,
         date,
         transport_type: next,
-        pickup_location_type: found.plan.pickup_location_type ?? 'home',
-        dropoff_location_type: found.plan.dropoff_location_type ?? 'home',
+        pickup_location_type: decidePickupLocation(loc).type,
+        dropoff_location_type: decideDropoffLocation({
+          ...loc,
+          dayPlanType: found.plan.dropoff_location_type,
+          daySettingType: found.daySetting?.dropoff_location_type ?? null,
+        }).type,
         pickup_time: plan.pickupTime,
         dropoff_time: plan.dropoffTime,
         service_start_time: plan.serviceStartTime,
@@ -389,7 +409,8 @@ export async function changeCheck(
       overrideWrite = async () => {
         const { data, error } = await admin.from('usage_plan_date_overrides').insert(row).select('id').single()
         if (error) return error.message
-        ov.before = { id: (data as { id: string }).id, created: true }
+        // 取り消しで消すのは、書いたときのままのときだけ。ほかで変わっていたら区分だけ前の値に戻す
+        ov.before = { id: (data as { id: string }).id, created: true, written: next, transport_type: plan.transportType }
         return null
       }
     }
@@ -474,15 +495,34 @@ async function findPlanOverride(admin: Admin, childId: string, unitId: string, d
   const plan = pickPrimaryPlanPerChild(plans.filter((p) => !cancelled.has(p.id)))[0]
   if (!plan) return null
   const override = overrides.find((o) => o.plan_id === plan.id && !o.is_cancelled) ?? null
-  return { plan, override }
+  const { data: ds } = await admin
+    .from('usage_plan_day_settings')
+    .select('pickup_location_type, dropoff_location_type')
+    .eq('plan_id', plan.id)
+    .eq('day_of_week', dow)
+    .maybeSingle()
+  const daySetting = (ds ?? null) as { pickup_location_type: string | null; dropoff_location_type: string | null } | null
+  return { plan, override, daySetting }
 }
 
 /** 保護者の送り迎えへの変更で直した上書きを戻す（作ったものは消す） */
 async function restoreOverride(admin: Admin, ov: Record<string, unknown> | null | undefined): Promise<string | null> {
   if (!ov?.id) return null
-  const { error } = ov.created
-    ? await admin.from('usage_plan_date_overrides').delete().eq('id', ov.id as string)
-    : await admin.from('usage_plan_date_overrides').update({ transport_type: ov.transport_type }).eq('id', ov.id as string)
+  if (ov.created) {
+    // 作った上書きを消すのは、キャンセルされておらず区分が書いたときのままのときだけ
+    const { data: cur } = await admin
+      .from('usage_plan_date_overrides')
+      .select('transport_type, is_cancelled')
+      .eq('id', ov.id as string)
+      .maybeSingle()
+    if (!cur) return null
+    const row = cur as { transport_type: string | null; is_cancelled: boolean }
+    if (!row.is_cancelled && row.transport_type === ov.written) {
+      const { error } = await admin.from('usage_plan_date_overrides').delete().eq('id', ov.id as string)
+      return error?.message ?? null
+    }
+  }
+  const { error } = await admin.from('usage_plan_date_overrides').update({ transport_type: ov.transport_type }).eq('id', ov.id as string)
   return error?.message ?? null
 }
 

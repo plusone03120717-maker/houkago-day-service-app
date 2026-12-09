@@ -520,3 +520,17 @@ export function isAdjustableTime(t: string): boolean {
   const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(t)
   return !!m && Number(m[2]) % 5 === 0
 }
+
+/**
+ * 時刻を直す画面の −5分／＋5分。5分きざみでない時刻（16:42）は、最初の1回で5分の目にそろえる
+ * （−なら切り下げて 16:40、＋なら切り上げて 16:45）。00:00〜23:55 の外へは動かさない（null）。
+ */
+export function stepAdjustTime(value: string, delta: -5 | 5): string | null {
+  const m = /^(\d{2}):(\d{2})/.exec(value)
+  if (!m) return null
+  const mins = Number(m[1]) * 60 + Number(m[2])
+  const rem = mins % 5
+  const next = rem === 0 ? mins + delta : delta < 0 ? mins - rem : mins + (5 - rem)
+  if (next < 0 || next > 23 * 60 + 55) return null
+  return `${String(Math.floor(next / 60)).padStart(2, '0')}:${String(next % 60).padStart(2, '0')}`
+}

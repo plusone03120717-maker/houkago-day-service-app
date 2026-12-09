@@ -3,8 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Car, MapPin, User, Home, AlertTriangle, MoreHorizontal, Loader2, X } from 'lucide-react'
 import type { LiffTransportTrip, LiffTripChild, LiffNoTransportEntry, LiffTransportData } from '@/lib/liff-transport'
-import { CHECK_LABEL, type CheckView, type RecordKind } from '@/lib/liff-check-rules'
-import { shiftTime } from '@/lib/schedule-defaults'
+import { CHECK_LABEL, stepAdjustTime, type CheckView, type RecordKind } from '@/lib/liff-check-rules'
 
 /**
  * スタッフ LINE の送迎画面の便カードとボタン（2026-12-09）。「全体の送迎」タブと「自分」タブで共通。
@@ -152,8 +151,8 @@ export function useCheckController(accessToken: string, date: string, today: str
   let body: ReactNode = null
   if (sheet?.type === 'adjust') {
     const label = CHECK_LABEL[sheet.check.kind]
-    const step = (d: number) => {
-      const next = shiftTime(sheet.value, d)
+    const step = (d: -5 | 5) => {
+      const next = stepAdjustTime(sheet.value, d)
       if (next) setSheet({ ...sheet, value: next })
     }
     body = (

@@ -19,6 +19,7 @@ import {
   neededKinds,
   nowJstHHMM,
   plannedTimeOf,
+  stepAdjustTime,
   type CheckAttendance,
   type RecordKind,
 } from '../src/lib/liff-check-rules'
@@ -206,6 +207,18 @@ async function pureChecks() {
     for (const t of ['00:00', '09:05', '23:55']) assert.ok(isAdjustableTime(t), t)
     for (const t of ['24:00', '14:33', '9:05', '14:60', '']) assert.ok(!isAdjustableTime(t), t)
     assert.equal(nowJstHHMM(new Date('2026-12-09T15:05:00Z')), '00:05')
+  })
+
+  await check('直す画面の −5分／＋5分：5分きざみでない時刻は最初の1回で5分の目にそろえる', () => {
+    assert.equal(stepAdjustTime('16:42', -5), '16:40')
+    assert.equal(stepAdjustTime('16:42', 5), '16:45')
+    assert.equal(stepAdjustTime('16:40', -5), '16:35')
+    assert.equal(stepAdjustTime('16:40', 5), '16:45')
+    assert.equal(stepAdjustTime('16:42:00', 5), '16:45')
+    assert.equal(stepAdjustTime('00:00', -5), null)
+    assert.equal(stepAdjustTime('23:55', 5), null)
+    assert.equal(stepAdjustTime('23:57', -5), '23:55')
+    for (const t of ['16:40', '16:45']) assert.ok(isAdjustableTime(t))
   })
 }
 
@@ -606,6 +619,73 @@ async function dbChecks() {
       assert.deepEqual(ov.map((o) => o.transport_type), ['both'])
       assert.equal(await inTrip(), 1)
       await admin.from('usage_plan_date_overrides').delete().eq('plan_id', planD!.id)
+    })
+
+    await check('[DB] 保護者送迎の取り消しで、作った上書きがほかで変わっていたら（区分の変更・キャンセル）消さずに区分だけ戻す', async () => {
+      const { data: planD } = await admin.from('usage_plans').select('id').eq('child_id', childD).single()
+      const overrides = async () =>
+        ((await admin.from('usage_plan_date_overrides').select('id, transport_type, is_cancelled').eq('plan_id', planD!.id).eq('date', date)).data ?? [])
+      for (const edit of [{ transport_type: 'none' }, { is_cancelled: true }]) {
+        const r = await changeCheck(admin, staff, { childId: childD, unitId, date, today, kind: 'to_parent_pickup' })
+        assert.ok(r.ok, !r.ok ? r.error : '')
+        const [ov] = await overrides()
+        assert.equal(ov.transport_type, 'dropoff_only')
+        await admin.from('usage_plan_date_overrides').update(edit).eq('id', ov.id)
+        const u = await undoCheck(admin, staff, { checkId: r.ok ? r.check!.id : '', today })
+        assert.ok(u.ok, !u.ok ? u.error : '')
+        const after = await overrides()
+        assert.equal(after.length, 1, `消さない（${JSON.stringify(edit)}）`)
+        assert.equal(after[0].transport_type, 'both')
+        await admin.from('usage_plan_date_overrides').delete().eq('id', ov.id)
+      }
+    })
+
+    await check('[DB] 書いている途中（before が null）のチェックは、行がなくても閉じない（同時押し）', async () => {
+      assert.equal(await att(childD), null)
+      const { data: pending, error } = await admin
+        .from('liff_attendance_checks')
+        .insert({ child_id: childD, unit_id: unitId, date, kind: 'pickup', slot: 'basic', staff_member_id: staff.staffMemberId, before: null })
+        .select('id')
+        .single()
+      if (error) throw error
+      const r = await recordCheck(admin, staff, { childId: childD, unitId, date, today, kind: 'pickup' })
+      assert.equal(!r.ok && r.status, 409)
+      const { data: still } = await admin.from('liff_attendance_checks').select('undone_at').eq('id', pending.id).single()
+      assert.equal(still?.undone_at, null, '相手のチェックを閉じない')
+      await admin.from('liff_attendance_checks').delete().eq('id', pending.id)
+    })
+
+    await check('[DB] 欠席の控え（before）を書けなかったら、チェックの行を消して 500', async () => {
+      // liff_attendance_checks の before だけを書く update を失敗させる
+      const failing = new Proxy(admin, {
+        get(target, prop, receiver) {
+          if (prop !== 'from') {
+            const v = Reflect.get(target, prop, receiver)
+            return typeof v === 'function' ? v.bind(target) : v
+          }
+          return (table: string) => {
+            const q = target.from(table)
+            if (table !== 'liff_attendance_checks') return q
+            return new Proxy(q, {
+              get(qt, qp) {
+                if (qp === 'update') {
+                  return (vals: Record<string, unknown>) =>
+                    Object.keys(vals).length === 1 && 'before' in vals
+                      ? { eq: async () => ({ error: { message: '試験のための失敗' } }) }
+                      : qt.update(vals)
+                }
+                const v = Reflect.get(qt, qp)
+                return typeof v === 'function' ? v.bind(qt) : v
+              },
+            })
+          }
+        },
+      }) as typeof admin
+      const r = await changeCheck(failing, staff, { childId: childE, unitId, date, today, kind: 'absent', reason: '発熱' })
+      assert.equal(!r.ok && r.status, 500)
+      const { data: left } = await admin.from('liff_attendance_checks').select('id').eq('child_id', childE).eq('kind', 'absent')
+      assert.equal(left?.length, 0, 'チェックの行は残らない')
+      sameAs(await att(childE), originalE)
     })
 
     await check('[DB] 今日の予定の時刻より前は未チェックに数えない', async () => {

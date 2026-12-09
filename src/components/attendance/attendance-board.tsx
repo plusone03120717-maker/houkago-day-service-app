@@ -72,6 +72,9 @@ export type Reservation = {
   unit_id: string
   date: string
   status: string
+  /** その日の予約の送迎時刻（保護者の利用連絡を承認した日だけ入る）。LINE の未チェックの予定の時刻に使う */
+  pickup_time?: string | null
+  dropoff_time?: string | null
   children: {
     id: string
     name: string
@@ -298,7 +301,7 @@ export function AttendanceBoard({
           today: getTodayJST(),
           nowHHMM,
           plan: scheduleDefaultsByKey[unitChildKey(res.unit_id, res.child_id)],
-          rsv: null,
+          rsv: { pickup_time: res.pickup_time ?? null, dropoff_time: res.dropoff_time ?? null },
         })
       : null
   const scrollToRow = (key: string) =>
