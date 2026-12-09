@@ -6,6 +6,7 @@ import { getTodayJST } from '@/lib/utils'
 import { fetchScheduleDefaults, pickPrimaryPlanPerChild, type ScheduleDefaults } from '@/lib/schedule-defaults'
 import { isAttendedWithoutTime } from '@/lib/attendance-safeguards'
 import { decideDropoffLocation, decidePickupLocation } from '@/lib/pickup-location'
+import { loadLiffTransport } from '@/lib/liff-transport'
 import {
   ABSENT_COLUMNS,
   CHECK_ATTENDANCE_SELECT,
@@ -37,7 +38,17 @@ import {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Admin = SupabaseClient<any, any, any>
 
-export type CheckStaff = { staffMemberId: string; userId: string | null; name: string }
+export type CheckStaff = {
+  staffMemberId: string
+  userId: string | null
+  name: string
+  /**
+   * 管理の担当か（staff_members.can_manage_liff_checks）。管理の担当は全部押せる。
+   * それ以外は、自分が運転する便の子の乗った・送った・欠席・保護者送迎への変更だけ。
+   * 時刻の直しはできず、取り消せるのは自分が押したものだけ（2026-12-09 管理の担当からの要望）
+   */
+  canManage: boolean
+}
 
 export type CheckResult =
   | { ok: true; check: CheckRow | null }
@@ -69,14 +80,15 @@ export async function resolveCheckStaff(
   if (!staff) return { ok: false, status: 404, error: 'スタッフとして登録されていません' }
   const { data: member } = await admin
     .from('staff_members')
-    .select('retired_at')
+    .select('retired_at, can_manage_liff_checks')
     .eq('id', staff.staffMemberId)
     .maybeSingle()
   // 退職した人は使えない（退職日の翌日から外す・@/lib/retired と同じ）
   if (isRetiredOn((member as { retired_at?: string | null } | null)?.retired_at, getTodayJST())) {
     return { ok: false, status: 403, error: '退職したスタッフは押せません' }
   }
-  return { ok: true, staff: { staffMemberId: staff.staffMemberId, userId: staff.userId, name: staff.name } }
+  const canManage = (member as { can_manage_liff_checks?: boolean | null } | null)?.can_manage_liff_checks === true
+  return { ok: true, staff: { staffMemberId: staff.staffMemberId, userId: staff.userId, name: staff.name, canManage } }
 }
 
 export { nowJstHHMM }
@@ -217,6 +229,22 @@ function resetCreated(columns: string[]): Record<string, unknown> {
 
 const PAIR: Record<RecordKind, 'pickup' | 'dropoff'> = { pickup: 'pickup', arrive: 'pickup', dropoff: 'dropoff', leave: 'dropoff' }
 
+const ONLY_MY_TRIP = '押せるのは自分が運転する便の子だけです'
+
+/**
+ * その日、本人が運転する便（「自分」の便）にその子が入っている向き。
+ * 決め方は LINE の画面と同じ（@/lib/liff-transport の isMine：便の子の出席記録の運転手の列が本人）
+ */
+async function myTripDirsOf(admin: Admin, staffMemberId: string, childId: string, unitId: string, date: string): Promise<Set<string>> {
+  const data = await loadLiffTransport(admin as unknown as Parameters<typeof loadLiffTransport>[0], staffMemberId, date)
+  const dirs = new Set<string>()
+  for (const trip of data.trips) {
+    if (!trip.isMine) continue
+    if (trip.children.some((c) => c.childId === childId && c.unitId === unitId)) dirs.add(trip.direction)
+  }
+  return dirs
+}
+
 /** 乗った・送った・来た・帰った */
 export async function recordCheck(
   admin: Admin,
@@ -225,6 +253,10 @@ export async function recordCheck(
 ): Promise<CheckResult> {
   const { childId, unitId, date, kind } = input
   if (date !== input.today) return fail(400, NOT_TODAY)
+  if (!staff.canManage) {
+    if (kind !== 'pickup' && kind !== 'dropoff') return fail(403, '「来た」「帰った」を押せるのは管理の担当だけです')
+    if (!(await myTripDirsOf(admin, staff.staffMemberId, childId, unitId, date)).has(kind)) return fail(403, ONLY_MY_TRIP)
+  }
   const att = await readAttendance(admin, childId, unitId, date)
   if (att?.status === 'absent') return fail(409, 'この日は欠席になっています')
   const { plan, rsv } = await loadPlan(admin, childId, unitId, date)
@@ -300,6 +332,12 @@ export async function changeCheck(
 ): Promise<CheckResult> {
   const { childId, unitId, date, kind } = input
   if (date !== input.today) return fail(400, NOT_TODAY)
+  if (!staff.canManage) {
+    // 欠席は自分の便の子なら。保護者の送り迎えは、その向きが自分の便のときだけ
+    const dirs = await myTripDirsOf(admin, staff.staffMemberId, childId, unitId, date)
+    const ok = kind === 'absent' ? dirs.size > 0 : dirs.has(kind === 'to_parent_pickup' ? 'pickup' : 'dropoff')
+    if (!ok) return fail(403, ONLY_MY_TRIP)
+  }
   const att = await readAttendance(admin, childId, unitId, date)
   if (att?.status === 'absent') return fail(409, 'もう欠席になっています')
   const { plan, rsv } = await loadPlan(admin, childId, unitId, date)
@@ -534,9 +572,11 @@ async function loadCheck(admin: Admin, checkId: string): Promise<CheckRow | null
 /** 時刻を直す（緑の印から）。その押し方で入れた時刻を、直した分だけいっしょにずらす */
 export async function adjustCheck(
   admin: Admin,
-  _staff: CheckStaff,
+  staff: CheckStaff,
   input: { checkId: string; time: string; today: string }
 ): Promise<CheckResult> {
+  // 予定の時刻の前に押してずれたときなどは、管理の担当が直す
+  if (!staff.canManage) return fail(403, '時刻を直せるのは管理の担当だけです')
   const check = await loadCheck(admin, input.checkId)
   if (!check) return fail(404, 'チェックが見つかりません')
   if (check.undone_at) return fail(409, 'このチェックは取り消されています。画面を開き直してください')
@@ -584,6 +624,9 @@ export async function undoCheck(
   if (!check) return fail(404, 'チェックが見つかりません')
   if (check.undone_at) return fail(409, 'もう取り消されています')
   if (check.date !== input.today) return fail(400, NOT_TODAY)
+  if (!staff.canManage && check.staff_member_id !== staff.staffMemberId) {
+    return fail(403, '取り消せるのは自分が押したものだけです')
+  }
 
   const att0 = await readAttendance(admin, check.child_id, check.unit_id, check.date)
   // パソコンで欠席にしたあとは、乗った・送った・来た・帰ったを取り消さない（欠席を出席に戻してしまう）

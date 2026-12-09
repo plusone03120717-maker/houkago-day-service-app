@@ -54,7 +54,7 @@ export function TransportTab({
   }
   const { result, loading, changed } = useTransportData(accessToken, date, reloadKey)
   const today = getTodayJST()
-  const ctl = useCheckController(accessToken, date, today, changed)
+  const ctl = useCheckController(accessToken, date, today, changed, result?.kind === 'ok' && result.data.canManage)
 
   if (!result) {
     return (
@@ -115,6 +115,10 @@ export function TransportTab({
         送迎 {trips.length}便
         {mineCount > 0 && <span className="text-indigo-600">（うち自分 {mineCount}便）</span>}
       </p>
+
+      {date === today && !data.canManage && (
+        <p className="text-[11px] text-gray-500 px-1">押せるのは自分の便だけです。時刻の直しは管理の担当へ</p>
+      )}
 
       {date === today && data.uncheckedCount > 0 && (
         <p className="flex items-center gap-1 text-[11px] font-bold text-red-600 px-1">

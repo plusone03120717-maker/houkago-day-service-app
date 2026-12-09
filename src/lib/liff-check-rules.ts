@@ -51,6 +51,8 @@ export type CheckView = {
   note: string | null
   /** 取り消せるか。子・ユニット・日ごとに、いちばん新しい有効なチェックだけ取り消せる */
   canUndo: boolean
+  /** 画面を開いている本人が押したものか（管理の担当でない人は、自分が押したものだけ取り消せる） */
+  byMe: boolean
 }
 
 /** 未チェックを数え始める日（スタッフ LINE のボタンを使い始めた日） */
@@ -80,9 +82,10 @@ export const CHECK_SELECT =
   'id, child_id, unit_id, date, kind, slot, shown_time, planned_time, adjusted, note, ' +
   'staff_member_id, user_id, before, created_at, undone_at, undone_by'
 
-export function toCheckView(row: CheckRow, staffName?: string | null, canUndo = false): CheckView {
+export function toCheckView(row: CheckRow, staffName?: string | null, canUndo = false, byMe = false): CheckView {
   return {
     canUndo,
+    byMe,
     id: row.id,
     kind: row.kind,
     shownTime: hhmm(row.shown_time),

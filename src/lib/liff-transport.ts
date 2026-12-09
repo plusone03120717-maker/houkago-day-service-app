@@ -77,6 +77,8 @@ export type LiffTransportData = {
   noTransport: LiffNoTransportEntry[]
   /** チェックが欠けている子の数（欠席を除く。今日と過去の日だけ意味がある） */
   uncheckedCount: number
+  /** 画面を開いている人が管理の担当か（staff_members.can_manage_liff_checks） */
+  canManage: boolean
 }
 
 export type LiffTransportTrip = {
@@ -103,7 +105,7 @@ export async function loadLiffTransport(
   const { data: unitsRaw } = await adminClient.from('units').select('id, name').order('name')
   const units = (unitsRaw ?? []) as { id: string; name: string }[]
   const unitIds = units.map((u) => u.id)
-  if (unitIds.length === 0) return { trips: [], noTransport: [], uncheckedCount: 0 }
+  if (unitIds.length === 0) return { trips: [], noTransport: [], uncheckedCount: 0, canManage: false }
 
   // loadAttendanceBoardData はサーバー用クライアントの型で書かれているが、使うのは select と rpc だけ
   const boardClient = adminClient as unknown as Parameters<typeof loadAttendanceBoardData>[0]
@@ -127,7 +129,7 @@ export async function loadLiffTransport(
       .eq('date', date)
       .in('status', ['confirmed', 'reserved']),
     adminClient.from('transport_vehicles').select('id, name'),
-    adminClient.from('staff_members').select('id, name'),
+    adminClient.from('staff_members').select('id, name, can_manage_liff_checks'),
     adminClient.from('liff_attendance_checks').select(CHECK_SELECT).in('unit_id', unitIds).eq('date', date).is('undone_at', null),
     // その日に来る児童（出席管理と同じ顔ぶれ）と計画・曜日別設定・特定日上書きを一括取得。
     // scheduleDefaults もこの結果から組み立てることで、ユニットごとの重複クエリを省く。
@@ -209,7 +211,12 @@ export async function loadLiffTransport(
   for (const [key, list] of checkRowsByKey) {
     const newestId = newestCheck(list)?.id
     const m = new Map<string, CheckView>()
-    for (const c of list) m.set(c.kind, toCheckView(c, (c.staff_member_id ? staffName.get(c.staff_member_id) : null) ?? null, c.id === newestId))
+    for (const c of list) m.set(c.kind, toCheckView(
+        c,
+        (c.staff_member_id ? staffName.get(c.staff_member_id) : null) ?? null,
+        c.id === newestId,
+        c.staff_member_id === staffMemberId,
+      ))
     checksByKey.set(key, m)
   }
   const checkOf = (unitId: string, childId: string, kind: string) =>
@@ -310,5 +317,8 @@ export async function loadLiffTransport(
     if (progress && progress.missing > 0) uncheckedCount++
   }
 
-  return { trips, noTransport, uncheckedCount }
+  const canManage = ((staffRaw ?? []) as { id: string; can_manage_liff_checks?: boolean | null }[]).some(
+    (st) => st.id === staffMemberId && st.can_manage_liff_checks === true,
+  )
+  return { trips, noTransport, uncheckedCount, canManage }
 }

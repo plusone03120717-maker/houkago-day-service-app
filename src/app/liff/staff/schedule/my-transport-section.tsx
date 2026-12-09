@@ -18,7 +18,7 @@ export function MyTransportSection({
   reloadKey: number
 }) {
   const { result, loading, changed } = useTransportData(accessToken, date, reloadKey)
-  const ctl = useCheckController(accessToken, date, getTodayJST(), changed)
+  const ctl = useCheckController(accessToken, date, getTodayJST(), changed, result?.kind === 'ok' && result.data.canManage)
   const mine = result?.kind === 'ok' ? result.data.trips.filter((t) => t.isMine) : []
 
   return (
@@ -41,7 +41,8 @@ export function MyTransportSection({
           {mine.map((trip) => <TripCard key={trip.key} ctl={ctl} trip={trip} variant="mine" />)}
           {ctl.canPress && (
             <p className="text-[10px] text-gray-400 px-1">
-              入るのは予定の時刻です。事業所に着いてから押してもかまいません。違った日は緑の印を押して直します
+              入るのは予定の時刻です。事業所に着いてから押してもかまいません。
+              {ctl.canManage ? '違った日は緑の印を押して直します' : '時刻の直しは管理の担当へ'}
             </p>
           )}
         </div>

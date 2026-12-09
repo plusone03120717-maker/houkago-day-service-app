@@ -12,6 +12,8 @@ import { CHECK_LABEL, stepAdjustTime, type CheckView, type RecordKind } from '@/
  *  - 入るのは予定の時刻。押すと緑の「✓ 乗った 14:30」と「取り消す」が出る。緑の印を押すと時刻を直せる
  *  - 「⋯」から、当日の急な欠席・保護者の送り迎えへの変更
  * 今日（日本時間）以外の日は表示だけ。書き込みは /api/liff/staff/transport/check。
+ * 管理の担当（staff_members.can_manage_liff_checks）は全部押せる。それ以外のスタッフは、自分が運転する便の子の
+ * 「乗った」「送った」と「⋯」だけ押せ、時刻は直せず、取り消せるのは自分が押したものだけ（2026-12-09）。
  */
 
 export const DIRECTION = {
@@ -45,7 +47,12 @@ export function useTransportData(accessToken: string, date: string, reloadKey: n
             ? {
                 key: requestKey,
                 kind: 'ok',
-                data: { trips: json.trips ?? [], noTransport: json.noTransport ?? [], uncheckedCount: json.uncheckedCount ?? 0 },
+                data: {
+                  trips: json.trips ?? [],
+                  noTransport: json.noTransport ?? [],
+                  uncheckedCount: json.uncheckedCount ?? 0,
+                  canManage: json.canManage === true,
+                },
               }
             : { key: requestKey, kind: 'error', message: json.error ?? `HTTP ${r.status}` },
         )
@@ -68,7 +75,12 @@ type Sheet =
   | { type: 'toParent'; childId: string; unitId: string; name: string; direction: 'pickup' | 'dropoff' }
 
 export type CheckController = {
+  /** 今日の分で、この行のボタンを押せるか（管理の担当でない人は、自分の便の子だけ） */
   canPress: boolean
+  /** 管理の担当か（全部の便・送迎なし・時刻の直し・だれの押したものでも取り消せる） */
+  canManage: boolean
+  /** このチェックの「取り消す」を出すか（いちばん新しいもの。管理の担当でない人は自分が押したものだけ） */
+  canUndoCheck: (check: CheckView) => boolean
   busy: string | null
   /** この画面で押したばかりのチェック（たたまずに出す） */
   recent: Set<string>
@@ -85,8 +97,15 @@ const TO_PARENT_LABEL = {
 } as const
 
 /** ボタンの書き込みと、下の画面（直す・⋯・確認）をまとめる */
-export function useCheckController(accessToken: string, date: string, today: string, onChanged: () => void): CheckController {
+export function useCheckController(
+  accessToken: string,
+  date: string,
+  today: string,
+  onChanged: () => void,
+  canManage: boolean
+): CheckController {
   const canPress = date === today
+  const canUndoCheck = (check: CheckView) => canPress && check.canUndo && (canManage || check.byMe)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [sheet, setSheet] = useState<Sheet | null>(null)
@@ -138,7 +157,8 @@ export function useCheckController(accessToken: string, date: string, today: str
     void post(check.id, { action: 'undo', checkId: check.id })
   }
   const openAdjust: CheckController['openAdjust'] = (check, name) => {
-    if (!canPress || !check.shownTime) return
+    // 時刻を直せるのは管理の担当だけ（予定の時刻の前に押してずれたときは、管理の担当が直す）
+    if (!canPress || !canManage || !check.shownTime) return
     setSheet({ type: 'adjust', check, name, value: check.shownTime })
   }
   const openMenu: CheckController['openMenu'] = (c, direction) => {
@@ -301,7 +321,7 @@ export function useCheckController(accessToken: string, date: string, today: str
     </>
   )
 
-  return { canPress, busy, recent, record, undo, openAdjust, openMenu, sheets }
+  return { canPress, canManage, canUndoCheck, busy, recent, record, undo, openAdjust, openMenu, sheets }
 }
 
 // =====================================================
@@ -349,13 +369,13 @@ function DoneMark({ ctl, check, name }: { ctl: CheckController; check: CheckView
       <button
         type="button"
         onClick={() => ctl.openAdjust(check, name)}
-        disabled={!ctl.canPress}
+        disabled={!ctl.canPress || !ctl.canManage}
         className="text-[13px] font-extrabold text-emerald-700 bg-emerald-100 rounded-lg px-2.5 py-1 whitespace-nowrap"
       >
         ✓ {CHECK_LABEL[check.kind]} {check.shownTime}{check.adjusted && ' ✎'}
       </button>
       {/* 取り消せるのは、その子のいちばん新しいチェックだけ（古い順に戻すと記録が食い違う） */}
-      {ctl.canPress && check.canUndo && (
+      {ctl.canUndoCheck(check) && (
         <button
           type="button"
           disabled={ctl.busy !== null}
@@ -404,7 +424,7 @@ function TripChildRow({ ctl, c }: { ctl: CheckController; c: LiffTripChild }) {
         {c.isAbsent ? (
           <>
             <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-50 text-red-500">欠席</span>
-            {c.absentCheck?.canUndo && ctl.canPress && (
+            {c.absentCheck && ctl.canUndoCheck(c.absentCheck) && (
               <button type="button" disabled={ctl.busy !== null} onClick={() => ctl.undo(c.absentCheck!)} className="text-[10px] text-gray-500 underline">
                 取り消す
               </button>
@@ -439,6 +459,8 @@ export function TripCard({ ctl, trip, variant }: { ctl: CheckController; trip: L
     : []
   const shown = open ? trip.children : trip.children.filter((c) => !folded.includes(c))
   const label = trip.direction === 'pickup' ? '乗った' : '送った'
+  // 管理の担当でない人は、自分が運転する便だけ押せる（ほかの便は表示だけ）
+  const rowCtl = ctl.canManage || trip.isMine ? ctl : { ...ctl, canPress: false }
 
   return (
     <div
@@ -486,7 +508,7 @@ export function TripCard({ ctl, trip, variant }: { ctl: CheckController; trip: L
 
       <ul className="mt-2 divide-y divide-gray-100 border-t border-gray-100">
         {shown.map((c) => (
-          <TripChildRow key={`${c.unitId}|${c.childId}`} ctl={ctl} c={c} />
+          <TripChildRow key={`${c.unitId}|${c.childId}`} ctl={rowCtl} c={c} />
         ))}
       </ul>
       {folded.length > 0 && (
@@ -519,7 +541,7 @@ function NoTransportRow({ ctl, c, showCourse }: { ctl: CheckController; c: LiffN
   const needArrive = c.pickup !== 'trip'
   const needLeave = c.dropoff !== 'trip'
   const arrived = needArrive ? !!c.arrive : c.arrivedByTrip
-  const undoChange = [c.toParentPickup, c.toParentDropoff].find((x) => x?.canUndo) ?? null
+  const undoChange = [c.toParentPickup, c.toParentDropoff].find((x) => x && ctl.canUndoCheck(x)) ?? null
   return (
     <li className="flex items-center gap-2 py-2 min-h-[48px]">
       <div className="min-w-0">
@@ -537,7 +559,7 @@ function NoTransportRow({ ctl, c, showCourse }: { ctl: CheckController; c: LiffN
               {t.text}
             </span>
           ))}
-          {undoChange?.canUndo && ctl.canPress && !c.isAbsent && (
+          {undoChange && !c.isAbsent && (
             <button type="button" disabled={ctl.busy !== null} onClick={() => ctl.undo(undoChange)} className="text-[10px] text-gray-500 underline">
               変更を取り消す
             </button>
@@ -548,7 +570,7 @@ function NoTransportRow({ ctl, c, showCourse }: { ctl: CheckController; c: LiffN
         {c.isAbsent ? (
           <>
             <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-50 text-red-500">欠席</span>
-            {c.absentCheck?.canUndo && ctl.canPress && (
+            {c.absentCheck && ctl.canUndoCheck(c.absentCheck) && (
               <button type="button" disabled={ctl.busy !== null} onClick={() => ctl.undo(c.absentCheck!)} className="text-[10px] text-gray-500 underline">
                 取り消す
               </button>
@@ -578,6 +600,8 @@ export function NoTransportCard({ ctl, list, courseLabel }: {
   courseLabel: (c: LiffNoTransportEntry) => string
 }) {
   if (list.length === 0) return null
+  // 管理の担当でない人には、送迎なしの欄は表示だけ（自分が押した変更の取り消しは出す）
+  const rowCtl = ctl.canManage ? ctl : { ...ctl, canPress: false }
   const count = new Map<string, number>()
   for (const c of list) count.set(c.childId, (count.get(c.childId) ?? 0) + 1)
   return (
@@ -594,7 +618,7 @@ export function NoTransportCard({ ctl, list, courseLabel }: {
         {list.map((c) => (
           <NoTransportRow
             key={`${c.unitId}|${c.childId}`}
-            ctl={ctl}
+            ctl={rowCtl}
             c={c}
             showCourse={(count.get(c.childId) ?? 0) > 1 ? courseLabel(c) : undefined}
           />
