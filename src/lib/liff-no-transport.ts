@@ -9,9 +9,14 @@ import type { UnitCourse } from '@/lib/unit-course'
  * 「送迎なし（保護者の送り迎え）」か「送迎の予定があるのに便に入っていない」かを分ける。
  */
 export type LiffNoTransportChild = {
+  childId: string
+  /** どのユニットの行か。同じ日に2つのユニットに来る子は、ユニットごとに1行（チェックはユニットごとの記録に入る） */
+  unitId: string
   name: string
-  /** その日に来るユニットの区分（同じ日に2つのユニットに来る子は両方） */
+  /** その行のユニットの区分（絞りこみ用。1つだけ入る） */
   courses: UnitCourse[]
+  /** 欠席（LINE で欠席にした子だけ、取り消せるように残す） */
+  isAbsent: boolean
   /** 行き（お迎え）の扱い。'trip' は便に入っている */
   pickup: 'trip' | 'none' | 'unassigned'
   /** 帰り（お送り）の扱い */
@@ -40,18 +45,22 @@ export function buildNoTransport({
   scheduleDefaults,
   rows,
   builtSlots,
+  keepAbsent = new Set<string>(),
 }: {
   unitIds: string[]
   courseByUnit: Map<string, UnitCourse>
   date: string
   boardDataList: Awaited<ReturnType<typeof loadAttendanceBoardData>>[]
   scheduleDefaults: Record<string, ScheduleDefaults>
-  rows: { childId: string; direction: 'pickup' | 'dropoff' }[]
+  rows: { childId: string; unitId: string; direction: 'pickup' | 'dropoff' }[]
   /** 送迎表が作られているユニット・向き（`${unitId}|${direction}`） */
   builtSlots: Set<string>
+  /** 欠席でも残す子（`${unitId}|${childId}`。LINE で欠席にした子は、取り消せるように出す） */
+  keepAbsent?: Set<string>
 }): LiffNoTransportChild[] {
-  // 便は児童単位で見る（同じ日に2つのユニットに来る子は、どちらかの便に入っていればよい）
-  const inTrip = new Set(rows.map((r) => `${r.childId}|${r.direction}`))
+  // 便はユニットごとに見る（2026-12-09）。チェックはユニットごとの記録（daily_attendance）に入るため、
+  // 同じ日に2つのユニットに来る子も、便に入っていないユニットでは「来た」「帰った」を押せるようにする
+  const inTrip = new Set(rows.map((r) => `${r.unitId}|${r.childId}|${r.direction}`))
 
   type Entry = {
     name: string
@@ -60,6 +69,9 @@ export function buildNoTransport({
     /** 送迎表がまだ無いのに、予定では送迎がある向き */
     unassignedPickup: boolean
     unassignedDropoff: boolean
+    unitId: string
+    childId: string
+    isAbsent: boolean
   }
   const byChild = new Map<string, Entry>()
 
@@ -72,7 +84,8 @@ export function buildNoTransport({
     for (const r of board.reservations) {
       if (r.status === 'cancel_waiting') continue
       const att = attendanceByChild.get(r.child_id)
-      if (att?.status === 'absent') continue
+      const isAbsent = att?.status === 'absent'
+      if (isAbsent && !keepAbsent.has(`${unitId}|${r.child_id}`)) continue
 
       const plan = scheduleDefaults[unitChildKey(unitId, r.child_id)] ?? board.scheduleDefaults[r.child_id]
       const type = plan?.transportType ?? (r as unknown as ReservationTransport).transport_type ?? null
@@ -85,27 +98,41 @@ export function buildNoTransport({
       const unassignedPickup = expectPickup && !builtSlots.has(`${unitId}|pickup`)
       const unassignedDropoff = expectDropoff && !builtSlots.has(`${unitId}|dropoff`)
 
-      const entry = byChild.get(r.child_id) ?? {
+      const key = `${unitId}|${r.child_id}`
+      const entry = byChild.get(key) ?? {
         name: r.children?.name ?? '不明',
         nameKana: r.children?.name_kana ?? null,
         courses: new Set<UnitCourse>(),
         unassignedPickup: false,
         unassignedDropoff: false,
+        unitId,
+        childId: r.child_id,
+        isAbsent,
       }
       entry.courses.add(courseByUnit.get(unitId) ?? 'day')
       entry.unassignedPickup ||= unassignedPickup
       entry.unassignedDropoff ||= unassignedDropoff
-      byChild.set(r.child_id, entry)
+      byChild.set(key, entry)
     }
   })
 
   const list: { item: LiffNoTransportChild; sortName: string }[] = []
-  for (const [childId, e] of byChild) {
-    const pickup = inTrip.has(`${childId}|pickup`) ? 'trip' : e.unassignedPickup ? 'unassigned' : 'none'
-    const dropoff = inTrip.has(`${childId}|dropoff`) ? 'trip' : e.unassignedDropoff ? 'unassigned' : 'none'
+  for (const e of byChild.values()) {
+    const pickup = inTrip.has(`${e.unitId}|${e.childId}|pickup`) ? 'trip' : e.unassignedPickup ? 'unassigned' : 'none'
+    const dropoff = inTrip.has(`${e.unitId}|${e.childId}|dropoff`) ? 'trip' : e.unassignedDropoff ? 'unassigned' : 'none'
     if (pickup === 'trip' && dropoff === 'trip') continue
+    // 欠席の子は便の欄に「欠席」と出るので、便に入っている子はここに重ねて出さない
+    if (e.isAbsent && (pickup === 'trip' || dropoff === 'trip')) continue
     list.push({
-      item: { name: e.name, courses: [...e.courses], pickup, dropoff },
+      item: {
+        childId: e.childId,
+        unitId: e.unitId,
+        name: e.name,
+        courses: [...e.courses],
+        isAbsent: e.isAbsent,
+        pickup,
+        dropoff,
+      },
       sortName: e.nameKana ?? e.name,
     })
   }

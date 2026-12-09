@@ -31,7 +31,8 @@
     "verify:unit-order": "tsx scripts/verify-unit-order.ts",
     "verify:breakdown-order": "tsx scripts/verify-breakdown-order.ts",
     "verify:absent-limit": "tsx scripts/verify-absent-limit.ts",
-    "verify:result-fax": "tsx scripts/verify-result-fax-targets.ts"
+    "verify:result-fax": "tsx scripts/verify-result-fax-targets.ts",
+    "verify:liff-transport-check": "tsx scripts/verify-liff-transport-check.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",
