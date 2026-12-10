@@ -80,14 +80,20 @@ export function MonitoringRecordForm({ supportPlanId, childId, readOnly }: Props
     }
   }
 
-  const refineField = async (fieldType: string, value: string, setter: (v: string) => void) => {
+  // fieldType は「整えています」を出す欄の名前。apiType は AI に渡す欄の種類（同じ種類の欄が複数あるとき別にする）
+  const refineField = async (
+    fieldType: string,
+    value: string,
+    setter: (v: string) => void,
+    apiType: string = fieldType,
+  ) => {
     if (!value.trim()) return
     setRefining(fieldType)
     try {
       const res = await fetch('/api/support-plans/refine', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fieldType, content: value }),
+        body: JSON.stringify({ fieldType: apiType, content: value }),
       })
       const json = await res.json()
       if (json.refined) setter(json.refined)
@@ -198,7 +204,7 @@ export function MonitoringRecordForm({ supportPlanId, childId, readOnly }: Props
                   <button
                     type="button"
                     onClick={() => refineField(key, value, setter as (v: string) => void)}
-                    disabled={refining === key || !value.trim()}
+                    disabled={refining !== null || !value.trim()}
                     className="flex items-center gap-1 text-xs text-indigo-600 hover:text-indigo-800 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Wand2 className="h-3 w-3" />
@@ -223,7 +229,7 @@ export function MonitoringRecordForm({ supportPlanId, childId, readOnly }: Props
               <button
                 type="button"
                 onClick={() => refineField('family_wishes', familyWishes, setFamilyWishes)}
-                disabled={refining === 'family_wishes' || !familyWishes.trim()}
+                disabled={refining !== null || !familyWishes.trim()}
                 className="flex items-center gap-1 text-xs text-indigo-600 hover:text-indigo-800 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Wand2 className="h-3 w-3" />
@@ -272,6 +278,26 @@ export function MonitoringRecordForm({ supportPlanId, childId, readOnly }: Props
                       className="text-gray-400 hover:text-red-500 flex-shrink-0"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex justify-end -mb-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        // 整えている間に欄を消したり書きかえたりしたときは、別の欄に入れないよう上書きしない
+                        const original = note.content
+                        refineField(`agency_${i}`, original, (v) =>
+                          setAgencyNotes((prev) =>
+                            prev.map((n, j) => (j === i && n.content === original ? { ...n, content: v } : n)),
+                          ),
+                          'agency_note',
+                        )
+                      }}
+                      disabled={refining !== null || !note.content.trim()}
+                      className="flex items-center gap-1 text-xs text-indigo-600 hover:text-indigo-800 disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <Wand2 className="h-3 w-3" />
+                      {refining === `agency_${i}` ? '整えています...' : '文章を整える'}
                     </button>
                   </div>
                   <AutoTextarea

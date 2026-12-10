@@ -25,6 +25,8 @@ import { ALL_UNITS, unitChildKey } from '@/lib/attendance-board-data'
 import { transportTimeOf, shiftTime } from '@/lib/schedule-defaults'
 import { deleteUsageDay, ABSENT_CLEARED_FIELDS } from '@/lib/usage-day'
 import { absentToAttendedMessage, isAttendedWithoutTime } from '@/lib/attendance-safeguards'
+import { loadBoardCheckData, boardCheckProgress, missingLabel, type BoardCheckData } from '@/lib/liff-check-board'
+import { LIFF_CHECK_START_DATE, nowJstHHMM } from '@/lib/liff-check-rules'
 import { MonthlyAttendanceView } from './monthly-attendance-view'
 import {
   EasyAttendancePanel,
@@ -70,6 +72,9 @@ export type Reservation = {
   unit_id: string
   date: string
   status: string
+  /** その日の予約の送迎時刻（保護者の利用連絡を承認した日だけ入る）。LINE の未チェックの予定の時刻に使う */
+  pickup_time?: string | null
+  dropoff_time?: string | null
   children: {
     id: string
     name: string
@@ -267,6 +272,40 @@ export function AttendanceBoard({
       void supabase.removeChannel(channel)
     }
   }, [supabase, selectedUnitId, isAllUnits, date])
+
+  // スタッフ LINE の送迎チェック（LINE ✓・未チェック・@/lib/liff-check-board）。今日と過去の日だけ。
+  // 出席の行が変わるたび（Realtime で取り直したときも）チェックも取り直す
+  // 数えるのは使い始めの日（LIFF_CHECK_START_DATE）から。今日は予定の時刻を過ぎた分だけ（1分ごとに見直す）
+  const isCheckTarget = date <= getTodayJST() && date >= LIFF_CHECK_START_DATE
+  const [nowHHMM, setNowHHMM] = useState(() => nowJstHHMM())
+  useEffect(() => {
+    if (!isCheckTarget || date !== getTodayJST()) return
+    const t = setInterval(() => setNowHHMM(nowJstHHMM()), 60_000)
+    return () => clearInterval(t)
+  }, [isCheckTarget, date])
+  const checkUnitIdsKey = (isAllUnits ? units.map((u) => u.id) : [selectedUnitId]).join(',')
+  const [lineChecks, setLineChecks] = useState<{ key: string; data: BoardCheckData } | null>(null)
+  useEffect(() => {
+    if (!isCheckTarget || !checkUnitIdsKey) return
+    let cancelled = false
+    void loadBoardCheckData(supabase, checkUnitIdsKey.split(','), date).then((data) => {
+      if (!cancelled) setLineChecks({ key: boardKey, data })
+    })
+    return () => { cancelled = true }
+  }, [supabase, checkUnitIdsKey, date, rows, isCheckTarget, boardKey])
+  const lineData = isCheckTarget && lineChecks?.key === boardKey ? lineChecks.data : null
+  const lineProgressOf = (res: Reservation) =>
+    lineData && res.status !== 'cancel_waiting'
+      ? boardCheckProgress(lineData, res.unit_id, res.child_id, attOf(res), {
+          date,
+          today: getTodayJST(),
+          nowHHMM,
+          plan: scheduleDefaultsByKey[unitChildKey(res.unit_id, res.child_id)],
+          rsv: { pickup_time: res.pickup_time ?? null, dropoff_time: res.dropoff_time ?? null },
+        })
+      : null
+  const scrollToRow = (key: string) =>
+    document.getElementById(`att-row-${key}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 
   // DBの値が空の場合は利用スケジュールの初期値を自動セット
   const buildInitialFields = (a: Attendance): TransportFields => {
@@ -796,6 +835,30 @@ export function AttendanceBoard({
         </div>
       )}
 
+      {/* スタッフ LINE の送迎チェックが欠けている子（今日と過去の日） */}
+      {view === 'day' && lineData && (() => {
+        const missing = resList.filter((r) => r.children && (lineProgressOf(r)?.missing ?? 0) > 0)
+        if (missing.length === 0) return null
+        return (
+          <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-800">
+            <p className="font-semibold">LINE の未チェック {missing.length}人</p>
+            <p className="text-xs text-red-700">送迎の「乗った・送った」、送迎なしの「来た・帰った」が押されていない子です。押すとその子の行へ移ります</p>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {missing.map((r) => (
+                <button
+                  key={`${r.unit_id}|${r.id}`}
+                  type="button"
+                  onClick={() => scrollToRow(unitChildKey(r.unit_id, r.child_id))}
+                  className="rounded-full border border-red-300 bg-white px-2.5 py-0.5 text-xs font-medium text-red-700 hover:bg-red-100"
+                >
+                  {r.children?.name}（{missingLabel(lineProgressOf(r)!)}）
+                </button>
+              ))}
+            </div>
+          </div>
+        )
+      })()}
+
       {bulkNote && (
         <div className="flex items-start justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
           <p>{bulkNote}</p>
@@ -984,8 +1047,10 @@ export function AttendanceBoard({
                     ? `${daytimeTransportStart || '—'}〜${daytimeTransportEnd || '—'}`
                     : ''
 
+                const lineProgress = lineProgressOf(res)
+
                 return (
-                  <div key={`${res.unit_id}|${res.id}`}>
+                  <div key={`${res.unit_id}|${res.id}`} id={`att-row-${rowKey}`}>
                   <Card
                     className={`overflow-hidden ${isUnrecorded ? 'bg-yellow-50' : ''} ${
                       isAbsent ? 'opacity-70' : ''
@@ -1018,6 +1083,23 @@ export function AttendanceBoard({
                           {isUnrecorded && (
                             <Badge variant="warning" className="text-xs">未記録</Badge>
                           )}
+                          {/* スタッフ LINE の送迎チェック（@/lib/liff-check-board） */}
+                          {lineProgress && lineProgress.missing > 0 ? (
+                            <span
+                              className="rounded-full bg-red-600 px-2 py-0.5 text-xs font-bold text-white"
+                              title={`LINE で押されていません：${missingLabel(lineProgress)}`}
+                            >
+                              未チェック
+                            </span>
+                          ) : lineProgress?.anyLine ? (
+                            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200" title="スタッフ LINE で押されています">
+                              LINE ✓
+                            </span>
+                          ) : lineProgress?.anyPc ? (
+                            <span className="text-xs text-gray-400" title="LINE を使わずに、出席管理で入力されています">
+                              PC で入力
+                            </span>
+                          ) : null}
                           {confirmedPlan && (
                             <Badge variant="secondary" className="text-xs bg-indigo-50 text-indigo-700">予定確定ずみ（出席はまだ）</Badge>
                           )}

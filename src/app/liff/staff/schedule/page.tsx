@@ -8,12 +8,13 @@ import { getTodayJST } from '@/lib/utils'
 import { isJapaneseNationalHoliday, getJapaneseHolidayName } from '@/lib/japanese-holidays'
 import { formatDuration } from '@/lib/work-time'
 import { TransportTab } from './transport-tab'
+import { MyTransportSection } from './my-transport-section'
 import { EventsTab } from './events-tab'
 import { DayUsersSection } from './day-users-section'
 import { eventTypeInfo } from '@/lib/schedule-events'
 import {
-  Loader2, AlertCircle, ChevronLeft, ChevronRight, Clock, Car, CalendarDays,
-  ArrowRight, User, FileText, RotateCw, MapPin,
+  Loader2, AlertCircle, ChevronLeft, ChevronRight, Clock, CalendarDays,
+  User, FileText, RotateCw, MapPin,
 } from 'lucide-react'
 
 type StaffInfo = { name: string }
@@ -104,13 +105,6 @@ const SHIFT_LABELS: Record<string, { label: string; color: string }> = {
   afternoon: { label: '午後', color: 'bg-teal-100 text-teal-700' },
   off:       { label: '休み', color: 'bg-gray-100 text-gray-500' },
   holiday:   { label: '有休', color: 'bg-orange-100 text-orange-700' },
-}
-
-const DIRECTION_LABELS: Record<TransportItem['direction'], { label: string; color: string }> = {
-  pickup:          { label: 'お迎え',         color: 'text-blue-600' },
-  dropoff:         { label: '送り',           color: 'text-orange-600' },
-  daytime_pickup:  { label: 'お迎え（日中）', color: 'text-purple-600' },
-  daytime_dropoff: { label: '送り（日中）',   color: 'text-purple-600' },
 }
 
 function addDays(dateStr: string, diff: number): string {
@@ -805,46 +799,8 @@ export default function StaffSchedulePage() {
           )}
         </div>
 
-        {/* 送迎担当 */}
-        <div>
-          <SectionTitle icon={<Car className="h-3.5 w-3.5" />}>
-            送迎担当{(data?.transport.length ?? 0) > 0 && `（${data!.transport.length}件）`}
-          </SectionTitle>
-          {(data?.transport.length ?? 0) === 0 ? (
-            <div className="bg-white rounded-2xl shadow-sm px-4 py-3.5 text-sm text-gray-400">
-              この日の送迎担当はありません
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {data!.transport.map((item, idx) => {
-                const dir = DIRECTION_LABELS[item.direction]
-                return (
-                  <div key={idx} className="bg-white rounded-2xl shadow-sm px-4 py-3.5">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className={`text-xs font-semibold ${dir.color}`}>{dir.label}</span>
-                        <span className="text-sm font-medium text-gray-900">{item.childName}</span>
-                      </div>
-                      {(item.departureTime || item.arrivalTime) && (
-                        <span className="text-xs text-gray-500 flex items-center gap-1">
-                          {item.departureTime ?? '—'}
-                          <ArrowRight className="h-3 w-3" />
-                          {item.arrivalTime ?? '—'}
-                        </span>
-                      )}
-                    </div>
-                    {item.vehicleName && (
-                      <p className="flex items-center gap-1 text-xs text-gray-500 mt-1.5">
-                        <Car className="h-3 w-3" />
-                        {item.vehicleName}
-                      </p>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          )}
-        </div>
+        {/* 送迎担当：全体の送迎と同じ便カード・ボタン（自分が運転する便だけ・2026-12-09） */}
+        {accessToken && <MyTransportSection accessToken={accessToken} date={date} reloadKey={reloadKey} />}
 
         {/* 申請状況 */}
         {((data?.leaves.length ?? 0) > 0 || data?.overtime || (data?.breaks.length ?? 0) > 0) && (
@@ -916,7 +872,7 @@ export default function StaffSchedulePage() {
       </>
       )}
 
-      {/* 全体：その日の送迎管理（閲覧のみ） */}
+      {/* 全体：その日の送迎管理（チェックのボタンつき） */}
       {tab === 'all' && accessToken && (
         <TransportTab accessToken={accessToken} date={date} reloadKey={reloadKey} />
       )}

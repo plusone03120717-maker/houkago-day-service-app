@@ -3,9 +3,10 @@ export const dynamic = 'force-dynamic'
 import { createClient } from '@/lib/supabase/server'
 import { requireMoneyAccess } from '@/lib/require-admin'
 import Link from 'next/link'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, ChevronLeft, ChevronRight } from 'lucide-react'
 import { BillingChildMonthlyView } from '@/components/billing/billing-child-monthly-view'
 import { BillingConfirmToggle } from '@/components/billing/billing-confirm-toggle'
+import { BillingResubmitControl } from '@/components/billing/billing-resubmit-control'
 
 type ServiceItem = {
   id: string
@@ -85,7 +86,7 @@ export default async function BillingChildPage({
     selectedUnitId
       ? supabase
           .from('billing_monthly')
-          .select('id')
+          .select('id, status')
           .eq('unit_id', selectedUnitId)
           .eq('year_month', yearMonthCompact)
           .maybeSingle()
@@ -102,10 +103,12 @@ export default async function BillingChildPage({
 
   // billing_monthly を自動作成（なければ insert）
   let billingMonthlyId: string | null = null
+  let monthlyStatus: string | null = null
   if (selectedUnitId) {
-    const existingMonthly = monthlyLookup.data as { id: string } | null
+    const existingMonthly = monthlyLookup.data as { id: string; status: string | null } | null
     if (existingMonthly) {
       billingMonthlyId = existingMonthly.id
+      monthlyStatus = existingMonthly.status
     } else {
       const { data: newMonthly } = await supabase
         .from('billing_monthly')
@@ -117,16 +120,16 @@ export default async function BillingChildPage({
   }
 
   // billing_details を自動作成（なければ insert、あれば既存を使用）
-  let billingDetail: { id: string; is_confirmed: boolean } | null = null
+  let billingDetail: { id: string; is_confirmed: boolean; resubmit_year_month: string | null; resubmit_exported_at: string | null } | null = null
   if (billingMonthlyId) {
     const { data: existingDetail } = await supabase
       .from('billing_details')
-      .select('id, is_confirmed')
+      .select('id, is_confirmed, resubmit_year_month, resubmit_exported_at')
       .eq('billing_monthly_id', billingMonthlyId)
       .eq('child_id', childId)
       .maybeSingle()
     if (existingDetail) {
-      billingDetail = existingDetail as { id: string; is_confirmed: boolean }
+      billingDetail = existingDetail as { id: string; is_confirmed: boolean; resubmit_year_month: string | null; resubmit_exported_at: string | null }
     } else {
       const { data: newDetail } = await supabase
         .from('billing_details')
@@ -141,11 +144,50 @@ export default async function BillingChildPage({
           service_code: null,
           errors: [],
         })
-        .select('id, is_confirmed')
+        .select('id, is_confirmed, resubmit_year_month, resubmit_exported_at')
         .maybeSingle()
-      billingDetail = newDetail as { id: string; is_confirmed: boolean } | null
+      billingDetail = newDetail as { id: string; is_confirmed: boolean; resubmit_year_month: string | null; resubmit_exported_at: string | null } | null
     }
   }
+
+  // 前の人・次の人（2026-12-08 スタッフの要望）。
+  // 国保連請求「児童別」の一覧と同じ並び（このユニットの児童をふりがな順）・同じ顔ぶれ
+  // （この月に記録か請求明細がある児童。たたんだ欄の児童は飛ばす）で前後を決める。
+  const siblings = selectedUnitId
+    ? await loadSiblingChildren(supabase, selectedUnitId, yearMonth, billingMonthlyId, childId)
+    : []
+  const myIndex = siblings.findIndex((c) => c.id === childId)
+  const prevChild = myIndex > 0 ? siblings[myIndex - 1] : null
+  const nextChild = myIndex >= 0 && myIndex < siblings.length - 1 ? siblings[myIndex + 1] : null
+  const childHref = (id: string) => `/billing/child/${id}?month=${yearMonth}&unit=${selectedUnitId}`
+
+  // 前の月の訂正を後の月の国保連CSVに一緒に載せる印（2026-12-08 スタッフの要望）。
+  // 出せるのは、先月より前の月か、CSV を出し終えた月（先月の分は、ふつうは先月のCSVを出す前に直すので出さない）。
+  const shiftMonth = (ym: string, diff: number) => {
+    const d = new Date(Number(ym.slice(0, 4)), Number(ym.slice(4, 6)) - 1 + diff, 1)
+    return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}`
+  }
+  // 日本時間の今月（サーバーは UTC で動くため、毎月1日の朝に先月と取り違えないように）
+  const jstNow = new Date(now.getTime() + 9 * 60 * 60 * 1000)
+  const thisMonth = `${jstNow.getUTCFullYear()}${String(jstNow.getUTCMonth() + 1).padStart(2, '0')}`
+  const lastMonth = shiftMonth(thisMonth, -1)
+  const canResubmit = !!billingDetail && yearMonthCompact < thisMonth
+    && (yearMonthCompact < lastMonth || monthlyStatus === 'exported' || !!billingDetail.resubmit_year_month)
+  // 載せる先の候補：今月から訂正する月の翌月まで（新しい順）。CSV を出し終えた月には印をつけて知らせる
+  const resubmitOptions: string[] = []
+  for (let ym = thisMonth; ym > yearMonthCompact; ym = shiftMonth(ym, -1)) resubmitOptions.push(ym)
+  const { data: optionMonthlies } = canResubmit && resubmitOptions.length > 0
+    ? await supabase
+        .from('billing_monthly')
+        .select('year_month, status')
+        .eq('unit_id', selectedUnitId)
+        .in('year_month', resubmitOptions)
+    : { data: [] }
+  const exportedMonths = ((optionMonthlies ?? []) as { year_month: string; status: string | null }[])
+    .filter((m) => m.status === 'exported')
+    .map((m) => m.year_month)
+  // はじめに選ぶのは、まだCSVを出していない月のうち古いほう（ふつうは先月）
+  const defaultResubmit = [...resubmitOptions].reverse().find((ym) => !exportedMonths.includes(ym)) ?? resubmitOptions[0]
 
   // サービス項目マスタ（上の Promise.all で取得済み）
   let serviceItems = (serviceItemsLookup.data ?? []) as ServiceItem[]
@@ -179,7 +221,7 @@ export default async function BillingChildPage({
   return (
     <div className="space-y-4">
       {/* ヘッダー */}
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <Link href={backHref} className="p-2 rounded-lg border border-gray-200 hover:bg-gray-50">
           <ArrowLeft className="h-4 w-4" />
         </Link>
@@ -198,7 +240,59 @@ export default async function BillingChildPage({
         ) : (
           <span className="text-xs text-gray-400">請求データ未作成</span>
         )}
+        {siblings.length > 1 && myIndex >= 0 && (
+          <div className="flex items-center justify-end gap-1.5 w-full sm:w-auto">
+            {prevChild ? (
+              <Link
+                href={childHref(prevChild.id)}
+                title={`前の人：${prevChild.name}`}
+                className="inline-flex items-center gap-1 h-9 px-2.5 rounded-lg border border-gray-200 bg-white text-sm text-gray-700 hover:bg-gray-50"
+              >
+                <ChevronLeft className="h-4 w-4" />
+                前の人
+              </Link>
+            ) : (
+              <span className="inline-flex items-center gap-1 h-9 px-2.5 rounded-lg border border-gray-100 text-sm text-gray-300">
+                <ChevronLeft className="h-4 w-4" />
+                前の人
+              </span>
+            )}
+            <span className="text-xs text-gray-400 tabular-nums">
+              {myIndex + 1}/{siblings.length}
+            </span>
+            {nextChild ? (
+              <Link
+                href={childHref(nextChild.id)}
+                title={`次の人：${nextChild.name}`}
+                className="inline-flex items-center gap-1 h-9 px-3 rounded-lg border border-indigo-200 bg-indigo-50 text-sm font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap"
+              >
+                <span className="max-w-[10rem] truncate">次：{nextChild.name}</span>
+                <ChevronRight className="h-4 w-4" />
+              </Link>
+            ) : (
+              <Link
+                href={backHref}
+                className="inline-flex items-center gap-1 h-9 px-3 rounded-lg border border-gray-200 bg-white text-sm text-gray-600 hover:bg-gray-50 whitespace-nowrap"
+              >
+                最後の人です（一覧へ戻る）
+              </Link>
+            )}
+          </div>
+        )}
       </div>
+
+      {canResubmit && billingDetail && (
+        <BillingResubmitControl
+          key={billingDetail.id}
+          billingDetailId={billingDetail.id}
+          yearMonth={yearMonthCompact}
+          options={resubmitOptions}
+          exportedMonths={exportedMonths}
+          defaultOption={defaultResubmit}
+          initialValue={billingDetail.resubmit_year_month}
+          exportedAt={billingDetail.resubmit_exported_at}
+        />
+      )}
 
       {/* ユニット選択 */}
       {units.length > 1 && (
@@ -234,4 +328,54 @@ export default async function BillingChildPage({
       )}
     </div>
   )
+}
+
+/**
+ * 国保連請求「児童別」の一覧（billing/page.tsx・BillingChildrenUnitList）と同じ顔ぶれ・同じ順の児童を返す。
+ * - このユニットに所属する児童を、ふりがな（なければ名前）の順に並べる
+ * - この月にこのユニットの出席・欠席・予定の記録があるか、請求明細がある児童だけ（一覧でたたむ児童は飛ばす）
+ * - 今見ている児童は、たたむ側でも入れる（自分の前後が分かるように）
+ * 記録が読めなかったときは、だれも外さない（一覧と同じ）。
+ */
+async function loadSiblingChildren(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  unitId: string,
+  yearMonth: string,
+  billingMonthlyId: string | null,
+  currentChildId: string
+): Promise<{ id: string; name: string }[]> {
+  const [y, m] = yearMonth.split('-').map(Number)
+  const monthStart = `${y}-${String(m).padStart(2, '0')}-01`
+  const monthEnd = `${y}-${String(m).padStart(2, '0')}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`
+
+  const [{ data: cuRaw }, { data: detailRaw }] = await Promise.all([
+    supabase.from('children_units').select('children(id, name, name_kana)').eq('unit_id', unitId),
+    billingMonthlyId
+      ? supabase.from('billing_details').select('child_id').eq('billing_monthly_id', billingMonthlyId)
+      : Promise.resolve({ data: [] as { child_id: string }[] }),
+  ])
+  const children = ((cuRaw ?? []) as unknown as { children: { id: string; name: string; name_kana: string | null } | null }[])
+    .map((r) => r.children)
+    .filter((c): c is { id: string; name: string; name_kana: string | null } => !!c)
+    .sort((a, b) => (a.name_kana ?? a.name).localeCompare(b.name_kana ?? b.name, 'ja') || a.id.localeCompare(b.id))
+
+  const keep = new Set<string>([currentChildId])
+  for (const d of (detailRaw ?? []) as { child_id: string }[]) keep.add(d.child_id)
+  // 1回で返る件数に上限があるので、空のページが返るまで読む
+  for (let from = 0; ; ) {
+    const { data: attRaw, error } = await supabase
+      .from('daily_attendance')
+      .select('child_id')
+      .eq('unit_id', unitId)
+      .gte('date', monthStart)
+      .lte('date', monthEnd)
+      .order('id')
+      .range(from, from + 999)
+    if (error) return children.map(({ id, name }) => ({ id, name }))
+    const att = (attRaw ?? []) as { child_id: string }[]
+    if (att.length === 0) break
+    for (const a of att) keep.add(a.child_id)
+    from += att.length
+  }
+  return children.filter((c) => keep.has(c.id)).map(({ id, name }) => ({ id, name }))
 }

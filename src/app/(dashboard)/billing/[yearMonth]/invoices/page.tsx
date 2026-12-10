@@ -5,6 +5,7 @@ import { buildMonthInvoices } from '@/lib/billing/copay-invoice'
 import { InvoiceMonthView } from '@/components/billing/invoice-month-view'
 import { ALL_UNITS } from '@/lib/attendance-board-data'
 import { requireMoneyAccess } from '@/lib/require-admin'
+import { sortUnits } from '@/lib/unit-order'
 
 export const dynamic = 'force-dynamic'
 
@@ -24,7 +25,8 @@ export default async function InvoicesPage({
   const month = yearMonth.slice(4, 6)
 
   const { data: unitsRaw } = await supabase.from('units').select('id, name').order('name')
-  const units = (unitsRaw ?? []) as Array<{ id: string; name: string }>
+  // プラスワン1 → プラスワン2 → 児童発達支援 の順（@/lib/unit-order）
+  const units = sortUnits((unitsRaw ?? []) as Array<{ id: string; name: string }>)
   // ユニット未指定は「すべて」。まず全ユニットを続けて表示し、
   // そこからユニットボタンで絞り込む。
   const showAllUnits = !unitParam || unitParam === ALL_UNITS

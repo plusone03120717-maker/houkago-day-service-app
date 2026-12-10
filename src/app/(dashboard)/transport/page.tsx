@@ -8,7 +8,13 @@ import type { UnitChild } from '@/components/transport/transport-board'
 import { autoCreateTransportSchedules } from '@/app/actions/transport'
 import { getStaffAccess } from '@/lib/require-admin'
 import { canEditTransport } from '@/lib/roles'
-import { fetchScheduleDefaults, type ScheduleDefaults } from '@/lib/schedule-defaults'
+import {
+  resolveScheduleDefaults,
+  type OverrideRow as ScheduleOverrideRow,
+  type PlanRow as SchedulePlanRow,
+  type ReservationRow as ScheduleReservationRow,
+  type ScheduleDefaults,
+} from '@/lib/schedule-defaults'
 import {
   buildTransportRows,
   TRANSPORT_ATTENDANCE_SELECT,
@@ -17,13 +23,52 @@ import {
   type TransportAttendanceRow,
   type TransportReservationRow,
 } from '@/lib/transport-rows'
-import { ALL_UNITS, unitChildKey, loadAttendanceBoardData } from '@/lib/attendance-board-data'
-import { expectedChildIds, splitByExpected } from '@/lib/transport-expected'
-import { fetchDriverRanking } from '@/lib/driver-ranking'
+import { ALL_UNITS, unitChildKey } from '@/lib/attendance-board-data'
+import { expectedChildIdsFromData, splitByExpected } from '@/lib/transport-expected'
+import { fetchCachedDriverRanking } from '@/lib/driver-ranking-cache'
 
 type Unit = { id: string; name: string; service_type: string }
 type Vehicle = { id: string; name: string; capacity: number }
 type Driver = { id: string; name: string }
+
+type PlanQueryRow = SchedulePlanRow & {
+  unit_id: string
+  start_date: string
+  end_date: string | null
+  day_of_week: number[] | null
+  pickup_location_type: string | null
+  dropoff_location_type: string | null
+  children: unknown
+}
+
+type ReservationQueryRow = TransportReservationRow & {
+  status: string
+  requested_by: string | null
+  transport_type: string | null
+  children: unknown
+}
+
+type AttendanceQueryRow = TransportAttendanceRow & {
+  pickup_type: string | null
+  children: unknown
+}
+
+type ScheduleQueryRow = RawTransportSchedule & {
+  departure_time: string | null
+}
+
+type DaySettingQueryRow = ScheduleOverrideRow & {
+  day_of_week: number
+  pickup_location_type: string | null
+  dropoff_location_type: string | null
+}
+
+type DateOverrideQueryRow = ScheduleOverrideRow & {
+  date: string
+  pickup_location_type: string | null
+  dropoff_location_type: string | null
+  is_cancelled: boolean
+}
 
 export default async function TransportPage({
   searchParams,
@@ -33,13 +78,15 @@ export default async function TransportPage({
   const params = await searchParams
   const supabase = await createClient()
   const today = params.date ?? getTodayJST()
+  const todayDow = new Date(today).getDay()
 
-  // 車両・運転手はユニット選択にもスケジュール生成にも依存しないため、
-  // ここで先に走らせて autoCreate の待ち時間に重ねる（.then で即時実行）
+  // ユニット選択やスケジュール生成に依存しないマスタ・権限・キャッシュ済み傾向は
+  // 冒頭で一斉に並列起動する（以前は loadRetired が末尾で直列待ちになっていた）
   const vehiclesPromise = supabase.from('transport_vehicles').select('id, name, capacity').order('name').then((r) => r)
   const driversPromise = supabase.from('staff_members').select('id, name').order('name').then((r) => r)
-  // ドライバーの選択肢を「よく入る順」に並べるための過去の傾向
-  const driverRankingPromise = fetchDriverRanking(supabase, today)
+  const retiredPromise = loadRetired(supabase)
+  // ドライバーの選択肢を「よく入る順」に並べるための過去の傾向（日付単位キャッシュ）
+  const driverRankingPromise = fetchCachedDriverRanking(supabase, today)
   // 送迎を編集できるのはシステム管理者だけ。施設長・スタッフは閲覧のみ（役職は users テーブルの値で判定）
   const accessPromise = getStaffAccess()
 
@@ -59,90 +106,199 @@ export default async function TransportPage({
 
   const hasTargets = targetUnitIds.length > 0
 
-  // 利用計画から送迎対象の児童を補完（未追加の児童を自動追加）。
-  // autoCreate が書き込むのは transport_schedules / transport_details だけなので、
-  // 出席・計画・予約・予定値の取得はこの完了を待たずに並行して走らせる。
-  // 待つ必要があるのは、補完結果を読む送迎スケジュールの取得だけ。
-  const autoCreatePromise = Promise.all(
-    targetUnitIds.map((id) => autoCreateTransportSchedules(id, today))
+  // 対象ユニットの計画・予約・出席・既存スケジュールを「全ユニットまとめて1回ずつ」取得する。
+  // 以前は autoCreate・予定値解決・出席顔ぶれ取得・本体表示の4か所で同じテーブルを
+  // ユニットごとに3〜4重に読んでいた。ここで1回だけ読み、すべてメモリ上で共有する。
+  const [
+    { data: plansRaw, error: plansError },
+    { data: reservationsAllRaw, error: reservationsError },
+    { data: attendanceRaw, error: attendanceError },
+    { data: initialSchedulesRaw, error: initialSchedulesError },
+  ] = hasTargets
+    ? await Promise.all([
+        supabase
+          .from('usage_plans')
+          .select(
+            'id, child_id, unit_id, start_date, end_date, day_of_week, ' +
+            'transport_type, pickup_location_type, dropoff_location_type, ' +
+            'pickup_time, dropoff_time, service_start_time, service_end_time, ' +
+            'daytime_support, daytime_support_start_time, daytime_support_end_time, ' +
+            'children(id, name, name_kana, postal_code, address, school_id, schools(id, name, latitude, longitude))'
+          )
+          .in('unit_id', targetUnitIds)
+          .eq('is_active', true),
+        supabase
+          .from('usage_reservations')
+          .select(
+            'child_id, unit_id, status, requested_by, transport_type, ' +
+            'pickup_time, dropoff_time, pickup_location_type, dropoff_location_type, ' +
+            'pickup_address_id, dropoff_address_id, ' +
+            'children(id, name, postal_code, address, school_id, schools(id, name, latitude, longitude))'
+          )
+          .in('unit_id', targetUnitIds)
+          .eq('date', today)
+          .in('status', ['confirmed', 'reserved', 'cancel_waiting']),
+        supabase
+          .from('daily_attendance')
+          .select(
+            `${TRANSPORT_ATTENDANCE_SELECT}, pickup_type, ` +
+            'children(id, name, postal_code, address, school_id, schools(id, name, latitude, longitude))'
+          )
+          .in('unit_id', targetUnitIds)
+          .eq('date', today),
+        supabase
+          .from('transport_schedules')
+          .select(`departure_time, ${TRANSPORT_SCHEDULE_SELECT}`)
+          .in('unit_id', targetUnitIds)
+          .eq('date', today),
+      ])
+    : [
+        { data: [], error: null },
+        { data: [], error: null },
+        { data: [], error: null },
+        { data: [], error: null },
+      ]
+
+  const allPlans = (plansRaw ?? []) as unknown as PlanQueryRow[]
+  const allReservations = (reservationsAllRaw ?? []) as unknown as ReservationQueryRow[]
+  const confirmedOrReservedReservations = allReservations.filter(
+    (r) => r.status === 'confirmed' || r.status === 'reserved',
   )
-  const attendancePromise = hasTargets
-    ? supabase.from('daily_attendance').select(TRANSPORT_ATTENDANCE_SELECT).in('unit_id', targetUnitIds).eq('date', today).then((r) => r)
-    : Promise.resolve({ data: [], error: null } as { data: unknown[]; error: null })
-  const plansPromise = hasTargets
-    ? supabase
-        .from('usage_plans')
-        .select('child_id, unit_id, children(id, name, name_kana, address, school_id, schools(id, name))')
-        .in('unit_id', targetUnitIds)
-        .eq('is_active', true)
-        .then((r) => r)
-    : Promise.resolve({ data: [] as unknown[] })
-  // その日の利用予定。毎週の利用スケジュールが無い日（保護者の利用連絡を
-  // 承認した日など）は、送迎の時刻をここからしか拾えない
-  const reservationsPromise = hasTargets
-    ? supabase
-        .from('usage_reservations')
-        .select('child_id, unit_id, pickup_time, dropoff_time, pickup_location_type, dropoff_location_type, pickup_address_id, dropoff_address_id')
-        .in('unit_id', targetUnitIds)
-        .eq('date', today)
-        .in('status', ['confirmed', 'reserved'])
-        .then((r) => r)
-    : Promise.resolve({ data: [] as unknown[] })
-  // 予定値はユニットごとに解決する（計画はユニット単位なので混ぜられない）
-  const scheduleDefaultsPromise = Promise.all(
-    targetUnitIds.map((id) => fetchScheduleDefaults(supabase, id, today))
-  ).then((list) => {
-    const byKey: Record<string, ScheduleDefaults> = {}
-    list.forEach((defaults, i) => {
-      for (const [childId, v] of Object.entries(defaults)) {
-        byKey[unitChildKey(targetUnitIds[i], childId)] = v
-      }
-    })
-    return byKey
+  const allAttendances = (attendanceRaw ?? []) as unknown as AttendanceQueryRow[]
+  const initialSchedules = (initialSchedulesRaw ?? []) as unknown as ScheduleQueryRow[]
+
+  // 当日（期間・曜日が一致する）利用計画を抽出し、曜日別設定・特定日上書きをまとめて1回で取得
+  const todayPlans = allPlans.filter((p) => {
+    if (p.start_date > today) return false
+    if (p.end_date !== null && p.end_date < today) return false
+    return (p.day_of_week ?? []).includes(todayDow)
   })
-
-  // その日に来る子（出席管理と同じ顔ぶれ）。前もって作った送迎の行のうち、いつもの予定から
-  // 曜日が外れた子など、その日に来ない子の行を便の一覧から分けるのに使う（2026-11-19）。
-  // 読めなかったときは null にして、分けずに今までどおり全部を出す
-  const expectedPromise = hasTargets
-    ? Promise.all(targetUnitIds.map((id) => loadAttendanceBoardData(supabase, id, today)))
-        .then((list) => expectedChildIds(targetUnitIds, list, today))
-        .catch((e) => {
-          console.error('[transport] 出席管理の顔ぶれを読めなかったので、来ない子の行を分けません', e)
-          return null
-        })
-    : Promise.resolve(null)
-
-  await autoCreatePromise
-  const schedulesPromise = hasTargets
-    ? supabase
-        .from('transport_schedules')
-        .select(TRANSPORT_SCHEDULE_SELECT)
-        .in('unit_id', targetUnitIds)
-        .eq('date', today)
-        .then((r) => r)
-    : Promise.resolve({ data: [], error: null } as { data: unknown[]; error: null })
+  const todayPlanIds = todayPlans.map((p) => p.id)
 
   const [
-    { data: schedulesRaw, error: schedulesError },
+    { data: daySettingsRaw, error: daySettingsError },
+    { data: dateOverridesRaw, error: dateOverridesError },
+  ] = todayPlanIds.length > 0
+    ? await Promise.all([
+        supabase
+          .from('usage_plan_day_settings')
+          .select(
+            'plan_id, day_of_week, transport_type, pickup_location_type, dropoff_location_type, ' +
+            'pickup_time, dropoff_time, service_start_time, service_end_time'
+          )
+          .in('plan_id', todayPlanIds)
+          .eq('day_of_week', todayDow),
+        supabase
+          .from('usage_plan_date_overrides')
+          .select(
+            'plan_id, date, transport_type, pickup_location_type, dropoff_location_type, ' +
+            'pickup_time, dropoff_time, service_start_time, service_end_time, is_cancelled'
+          )
+          .in('plan_id', todayPlanIds)
+          .eq('date', today),
+      ])
+    : [
+        { data: [], error: null },
+        { data: [], error: null },
+      ]
+
+  const daySettings = (daySettingsRaw ?? []) as unknown as DaySettingQueryRow[]
+  const dateOverrides = (dateOverridesRaw ?? []) as unknown as DateOverrideQueryRow[]
+
+  // ユニットごとに振り分け、未登録児童があれば補完する（既取得データを渡して重複読込をゼロに）
+  const daySettingsByPlanId = new Map<string, DaySettingQueryRow[]>()
+  for (const ds of daySettings) {
+    const arr = daySettingsByPlanId.get(ds.plan_id) ?? []
+    arr.push(ds)
+    daySettingsByPlanId.set(ds.plan_id, arr)
+  }
+  const overridesByPlanId = new Map<string, DateOverrideQueryRow[]>()
+  for (const ov of dateOverrides) {
+    const arr = overridesByPlanId.get(ov.plan_id) ?? []
+    arr.push(ov)
+    overridesByPlanId.set(ov.plan_id, arr)
+  }
+
+  const scheduleDefaults: Record<string, ScheduleDefaults> = {}
+  const autoCreateResults = await Promise.all(
+    targetUnitIds.map((unitId) => {
+      const unitTodayPlans = todayPlans.filter((p) => p.unit_id === unitId)
+      const unitDaySettings = unitTodayPlans.flatMap((p) => daySettingsByPlanId.get(p.id) ?? [])
+      const unitDateOverrides = unitTodayPlans.flatMap((p) => overridesByPlanId.get(p.id) ?? [])
+      const unitReservations = confirmedOrReservedReservations.filter((r) => r.unit_id === unitId)
+      const unitPresentAttendances = allAttendances.filter(
+        (a) => a.unit_id === unitId && a.status !== 'absent',
+      )
+      const unitExistingSchedules = initialSchedules.filter((s) => s.unit_id === unitId)
+
+      // 予定値も取得済みの行からメモリ上でそのまま解決する（ユニットごとの DB 往復を削減）
+      const resolved = resolveScheduleDefaults(
+        unitTodayPlans,
+        unitDaySettings,
+        unitDateOverrides,
+        unitReservations as unknown as ScheduleReservationRow[],
+      )
+      for (const [childId, v] of Object.entries(resolved)) {
+        scheduleDefaults[unitChildKey(unitId, childId)] = v
+      }
+
+      return autoCreateTransportSchedules(unitId, today, {
+        plans: unitTodayPlans,
+        reservations: unitReservations,
+        attendances: unitPresentAttendances,
+        existingSchedules: unitExistingSchedules,
+        daySettings: unitDaySettings,
+        dateOverrides: unitDateOverrides,
+      })
+    }),
+  )
+
+  // 実際に新規追加が発生したユニットだけ transport_schedules を再取得する。
+  // すでに全員配置済みの日（大半の表示）では再取得せず、そのまま初回取得結果を使う。
+  const mutatedUnitIds = targetUnitIds.filter((_, i) => autoCreateResults[i])
+  let schedules: RawTransportSchedule[] = initialSchedules
+  let schedulesError = initialSchedulesError
+  if (mutatedUnitIds.length > 0) {
+    const { data: refetchedRaw, error: refetchedError } = await supabase
+      .from('transport_schedules')
+      .select(TRANSPORT_SCHEDULE_SELECT)
+      .in('unit_id', mutatedUnitIds)
+      .eq('date', today)
+    if (refetchedError) {
+      schedulesError = refetchedError
+    } else {
+      const mutatedSet = new Set(mutatedUnitIds)
+      schedules = [
+        ...initialSchedules.filter((s) => !mutatedSet.has(s.unit_id)),
+        ...((refetchedRaw ?? []) as unknown as RawTransportSchedule[]),
+      ]
+    }
+  }
+
+  // その日に来る子（出席管理と同じ顔ぶれ）。既取得データからメモリ上で算出する。
+  // 関連テーブルの取得に失敗したときは null にして、分けずに今までどおり全部を出す。
+  const expectedFailed = Boolean(plansError || reservationsError || attendanceError || daySettingsError || dateOverridesError)
+  const expected = hasTargets && !expectedFailed
+    ? expectedChildIdsFromData({
+        todayPlans,
+        overrides: dateOverrides,
+        reservations: allReservations,
+        attendances: allAttendances,
+      })
+    : null
+
+  const [
     { data: vehiclesRaw },
     { data: driversRaw },
-    { data: attendanceRaw, error: attendanceError },
-    { data: allChildrenRaw },
-    { data: reservationsRaw },
-    scheduleDefaults,
+    retired,
     driverRanking,
-    expected,
+    access,
   ] = await Promise.all([
-    schedulesPromise,
     vehiclesPromise,
     driversPromise,
-    attendancePromise,
-    plansPromise,
-    reservationsPromise,
-    scheduleDefaultsPromise,
+    retiredPromise,
     driverRankingPromise,
-    expectedPromise,
+    accessPromise,
   ])
 
   // 取得に失敗したときは「0件」として黙って空表示にせず、原因をそのまま画面に出す。
@@ -154,15 +310,14 @@ export default async function TransportPage({
 
   const vehiclesAll = (vehiclesRaw ?? []) as Vehicle[]
   const driversAll = (driversRaw ?? []) as Driver[]
-  const retired = await loadRetired(supabase)
   const unitNameById = new Map(units.map((u) => [u.id, u.name]))
 
   const { rows: builtRows, scheduleIdsByUnit } = buildTransportRows({
     unitIds: targetUnitIds,
     unitNameById,
-    schedules: (schedulesRaw ?? []) as unknown as RawTransportSchedule[],
-    attendance: (attendanceRaw ?? []) as unknown as TransportAttendanceRow[],
-    reservations: (reservationsRaw ?? []) as unknown as TransportReservationRow[],
+    schedules,
+    attendance: allAttendances,
+    reservations: confirmedOrReservedReservations,
     scheduleDefaults,
     driverScoresFor: (childId, slot) => driverRanking.scoresFor(childId, slot),
   })
@@ -175,8 +330,7 @@ export default async function TransportPage({
 
   // ユニット×児童で重複除去（どのユニットの子かも持たせる）
   const allChildrenMap = new Map<string, UnitChild>()
-  for (const p of allChildrenRaw ?? []) {
-    const row = p as { child_id: string; unit_id: string; children: unknown }
+  for (const row of allPlans) {
     const key = unitChildKey(row.unit_id, row.child_id)
     if (row.child_id && row.children && !allChildrenMap.has(key)) {
       allChildrenMap.set(key, {
@@ -192,7 +346,6 @@ export default async function TransportPage({
       (a.name_kana ?? a.name).localeCompare(b.name_kana ?? b.name, 'ja')
   )
 
-  const access = await accessPromise
   const canEdit = access ? canEditTransport(access.role, access.jobTitles) : false
 
   return (

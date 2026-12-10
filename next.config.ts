@@ -20,6 +20,7 @@ const nextConfig: NextConfig = {
     },
   },
   experimental: {
+    agentUpgrade: 'security',
     // クライアントサイドのルーターキャッシュ。
     // 動的ページも30秒はキャッシュを再利用し「戻る」等の遷移を高速化する。
     // データ更新時は各フォームの router.refresh() / revalidatePath で即時破棄されるため安全。

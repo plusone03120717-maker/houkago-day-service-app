@@ -8,6 +8,8 @@ interface Props {
   billingMonthlyId: string
   /** 出力するCSVの種類 */
   kind?: 'billing' | 'service_record' | 'upper_limit'
+  /** 前の月の訂正分だけを出す（今月の分はもう送ってあるとき） */
+  onlyResubmit?: boolean
 }
 
 const KINDS = {
@@ -44,7 +46,7 @@ export function friendlyFileName(serverFileName: string, fileTitle: string): str
   return `${fileTitle}_20${yy}年${Number(mm)}月分_${serverFileName}`
 }
 
-export function KokuhorenExportButton({ billingMonthlyId, kind = 'billing' }: Props) {
+export function KokuhorenExportButton({ billingMonthlyId, kind = 'billing', onlyResubmit = false }: Props) {
   const config = KINDS[kind]
   const [loading, setLoading] = useState(false)
   const [errors, setErrors] = useState<string[]>([])
@@ -55,7 +57,7 @@ export function KokuhorenExportButton({ billingMonthlyId, kind = 'billing' }: Pr
     setErrors([])
     setWarnings([])
     try {
-      const res = await fetch(`${config.endpoint}?billingMonthlyId=${billingMonthlyId}`)
+      const res = await fetch(`${config.endpoint}?billingMonthlyId=${billingMonthlyId}${onlyResubmit ? '&onlyResubmit=1' : ''}`)
       if (!res.ok) {
         const body = await res.json().catch(() => null)
         setErrors(body?.errors ?? [body?.error ?? '出力に失敗しました'])
@@ -75,7 +77,10 @@ export function KokuhorenExportButton({ billingMonthlyId, kind = 'billing' }: Pr
       a.href = URL.createObjectURL(blob)
       const cd = res.headers.get('Content-Disposition') ?? ''
       const match = cd.match(/filename="(.+)"/)
-      a.download = friendlyFileName(match?.[1] ?? config.fallbackFileName, config.fileTitle)
+      a.download = friendlyFileName(
+        match?.[1] ?? config.fallbackFileName,
+        onlyResubmit ? `${config.fileTitle}_訂正分だけ` : config.fileTitle,
+      )
       a.click()
       URL.revokeObjectURL(a.href)
     } finally {
@@ -87,7 +92,7 @@ export function KokuhorenExportButton({ billingMonthlyId, kind = 'billing' }: Pr
     <div className="space-y-2">
       <Button onClick={handleExport} disabled={loading} size="sm">
         <FileDown className="h-4 w-4" />
-        {loading ? '出力中...' : config.label}
+        {loading ? '出力中...' : onlyResubmit ? `${config.label}：前の月の訂正分だけ` : config.label}
       </Button>
 
       {errors.length > 0 && (

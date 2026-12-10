@@ -10,6 +10,7 @@ import { buildUsageRoster, eachDate } from '@/lib/usage-roster'
 import { ALL_UNITS } from '@/lib/attendance-board-data'
 import { morningSegmentOf } from '@/lib/daytime-morning'
 import type { Unit } from './attendance-board'
+import { compareUnitNames } from '@/lib/unit-order'
 
 const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土']
 
@@ -275,9 +276,16 @@ export function MonthlyAttendanceView({
       })
     }
   }
+  // 「すべて」表示は、ユニットの順（プラスワン1 → プラスワン2 → 児童発達支援・@/lib/unit-order）で分けてから、
+  // その中を開始時刻 → 名前の順に並べる（2026-12-08 スタッフの要望）
+  const unitNameById = new Map(units.map((u) => [u.id, u.name]))
+  const unitNameOf = (unitId: string | null) => (unitId ? unitNameById.get(unitId) : undefined)
   for (const day of dayMap.values()) {
     day.entries.sort(
-      (a, b) => a.sortKey.localeCompare(b.sortKey) || a.name.localeCompare(b.name, 'ja')
+      (a, b) =>
+        (isAllUnits ? compareUnitNames(unitNameOf(a.unitId), unitNameOf(b.unitId)) : 0) ||
+        a.sortKey.localeCompare(b.sortKey) ||
+        a.name.localeCompare(b.name, 'ja')
     )
   }
 
@@ -426,7 +434,9 @@ export function MonthlyAttendanceView({
                         isCrowded ? 'border-red-200 bg-red-50/40' : 'border-gray-200 bg-white'
                       }`}
                     >
-                      {(day?.entries ?? []).map((entry) => {
+                      {(day?.entries ?? []).map((entry, entryIdx, entries) => {
+                        // 「すべて」では、ユニットが変わる所に点線の区切りを入れる（プラスワン1 と 2 はどちらも「放」で見分けにくいため）
+                        const unitBreak = isAllUnits && entryIdx > 0 && entries[entryIdx - 1].unitId !== entry.unitId
                         const badge = serviceBadge(entry.unitId)
                         // 放デイと日中一時を時間の早い順に1行ずつ。名前は1行目だけに付ける
                         const segments = [
@@ -462,7 +472,7 @@ export function MonthlyAttendanceView({
                           }}
                           className={`text-[10px] leading-tight mb-1 rounded px-0.5 cursor-pointer hover:bg-gray-100 transition-colors ${
                             entry.absent ? 'opacity-40' : ''
-                          }`}
+                          } ${unitBreak ? 'border-t border-dashed border-gray-300 rounded-t-none pt-1' : ''}`}
                         >
                           {segments.map((seg, idx) => (
                             <div key={seg.key} className={idx > 0 ? 'pl-2' : ''}>

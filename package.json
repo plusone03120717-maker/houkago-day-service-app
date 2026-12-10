@@ -10,6 +10,7 @@
     "start": "next start",
     "postinstall": "node scripts/gen-docs-module.mjs",
     "lint": "eslint",
+    "verify:kokuhoren-resubmit": "tsx scripts/verify-kokuhoren-resubmit.ts",
     "verify:kokuhoren": "tsx scripts/verify-kokuhoren-csv.ts",
     "verify:service-record": "tsx scripts/verify-service-record-csv.ts",
     "verify:billing": "tsx scripts/verify-billing-categories.ts",
@@ -30,6 +31,7 @@
     "verify:contact-quick": "tsx scripts/verify-contact-quick.ts",
     "verify:daytime-add": "tsx scripts/verify-daytime-add.ts",
     "verify:daytime-morning": "tsx scripts/verify-daytime-morning.ts",
+    "verify:unit-order": "tsx scripts/verify-unit-order.ts",
     "verify:breakdown-order": "tsx scripts/verify-breakdown-order.ts",
     "verify:absent-limit": "tsx scripts/verify-absent-limit.ts",
     "verify:result-fax": "tsx scripts/verify-result-fax-targets.ts",
@@ -38,7 +40,8 @@
     "cf:deploy:staging": "node scripts/cf.mjs deploy-staging",
     "cf:typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts",
     "dev:staging": "node scripts/dev-staging.mjs",
-    "seed:staging": "node scripts/seed-staging.mjs"
+    "seed:staging": "node scripts/seed-staging.mjs",
+    "verify:liff-transport-check": "tsx scripts/verify-liff-transport-check.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",
@@ -61,7 +64,7 @@
     "html2canvas-pro": "^2.5.0",
     "jspdf": "^4.2.1",
     "lucide-react": "^0.577.0",
-    "next": "^16.4.6",
+    "next": "16.5.1",
     "nodemailer": "^10.5.0",
     "react": "19.2.4",
     "react-dom": "19.2.4",
@@ -77,7 +80,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "^16.4.6",
+    "eslint-config-next": "16.5.1",
     "tailwindcss": "^4",
     "tsx": "^4.23.1",
     "typescript": "^5",

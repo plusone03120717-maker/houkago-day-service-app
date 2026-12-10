@@ -1,5 +1,6 @@
 import type { createClient } from '@/lib/supabase/server'
 import { keepActive, loadRetired, transportIdsIn } from '@/lib/retired'
+import { sortUnits } from '@/lib/unit-order'
 
 type ServerClient = Awaited<ReturnType<typeof createClient>>
 
@@ -107,7 +108,8 @@ async function loadAttendanceBoardDataRaw(
     const p = data as RpcPayload
     return {
       selectedUnitId: p.selected_unit_id ?? '',
-      units: p.units ?? [],
+      // ユニットはプラスワン1 → プラスワン2 → 児童発達支援 の順（@/lib/unit-order）
+      units: sortUnits((p.units ?? []) as { name: string }[]),
       staffMembers: p.staff_members ?? [],
       vehicles: p.vehicles ?? [],
       defaultServiceEndTime: p.default_service_end_time ?? '16:30',
@@ -156,7 +158,7 @@ async function loadViaQueries(
       .single(),
   ])
 
-  const units = (unitsRaw ?? []) as unknown[]
+  const units = sortUnits((unitsRaw ?? []) as { name: string }[]) as unknown[]
   const selectedUnitId =
     unitIdParam ?? ((units[0] as { id?: string } | undefined)?.id ?? '')
 

@@ -107,7 +107,7 @@ export function KokuhorenDetailDocument({ data }: { data: KokuhorenDetailData })
   return (
     <div
       style={{
-        fontFamily: "var(--font-noto-sans-jp), 'Hiragino Sans', 'Yu Gothic', sans-serif",
+        fontFamily: 'var(--font-sans)',
         fontSize: '8.5pt',
         color: '#000',
       }}
@@ -339,7 +339,7 @@ export function KokuhorenDetailDocument({ data }: { data: KokuhorenDetailData })
               ['単位数単価', `${(c.totalUnits > 0 ? c.totalCost / c.totalUnits : 0).toFixed(2)} 円/単位`, '', 'hatch'],
               ['総費用額', yen(c.totalCost), '', yen(c.totalCost)],
               ['１割相当額', yen(c.tenPercent), '', 'hatch'],
-              ['利用者負担額②', yen(c.tenPercent), '', 'hatch'],
+              ['利用者負担額②', yen(c.copayAmount2), '', 'hatch'],
               ['上限月額調整（①②の内少ない数）', yen(c.capAdjusted), '', yen(c.capAdjusted)],
               ['調整後利用者負担額', '', '', ''],
               ['上限額管理後利用者負担額', c.managedCopay != null ? yen(c.managedCopay) : '', '', c.managedCopay != null ? yen(c.managedCopay) : ''],

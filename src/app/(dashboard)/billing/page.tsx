@@ -7,6 +7,7 @@ import { FileText, AlertCircle, User } from 'lucide-react'
 import { BillingChildrenUnitList } from '@/components/billing/billing-children-unit-list'
 import { RecalcBillingButton } from '@/components/billing/recalc-billing-button'
 import { requireMoneyAccess } from '@/lib/require-admin'
+import { sortUnits } from '@/lib/unit-order'
 
 type BillingDetail = {
   id: string
@@ -117,7 +118,8 @@ export default async function BillingPage({
       .order('start_date', { ascending: true }),
   ])
 
-  const units = (unitsRaw ?? []) as unknown as UnitWithFacility[]
+  // プラスワン1 → プラスワン2 → 児童発達支援 の順（@/lib/unit-order）
+  const units = sortUnits((unitsRaw ?? []) as unknown as UnitWithFacility[])
   const billingMonthly = (billingMonthlyRaw ?? []) as unknown as BillingMonthly[]
 
   const billingByUnit = Object.fromEntries(billingMonthly.map((b) => [b.unit_id, b]))
@@ -268,7 +270,8 @@ export default async function BillingPage({
                       .sort((a, b) => {
                         const ka = a.children?.name_kana ?? a.children?.name ?? ''
                         const kb = b.children?.name_kana ?? b.children?.name ?? ''
-                        return ka.localeCompare(kb, 'ja')
+                        // ふりがなが同じときも順が毎回変わらないように id で決める（児童のページの前後ボタンと同じ順）
+                        return ka.localeCompare(kb, 'ja') || (a.children?.id ?? '').localeCompare(b.children?.id ?? '')
                       })
                       .map((cu) => {
                         const child = cu.children!
