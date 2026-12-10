@@ -94,6 +94,20 @@ WHERE i.trigger_field = v.trigger_field
     'e33657ae-b267-4888-9193-80e01a56fd63'
   );
 
+-- 専門的支援実施加算は見本ユニットA・B では使わない（単位数を決めていないため）
+UPDATE billing_service_items SET is_active = false
+WHERE trigger_field = 'specialized_support'
+  AND unit_id IN ('c0000000-0000-0000-0000-000000000001', 'c0000000-0000-0000-0000-000000000002');
+
+-- 前の試験で残った、単位数の無い加算の設定を外す
+DELETE FROM unit_addition_settings
+WHERE unit_id IN (
+    'c0000000-0000-0000-0000-000000000001',
+    'c0000000-0000-0000-0000-000000000002',
+    'e33657ae-b267-4888-9193-80e01a56fd63'
+  )
+  AND addition_key NOT IN ('child_instructor_extra', 'treatment_improvement');
+
 -- 事業所につく加算：児童指導員等加配加算（利用日ごと）と処遇改善加算（率）
 INSERT INTO unit_addition_settings (unit_id, addition_key, option_value, unit_count, rate, billing_code)
 SELECT u.id, v.addition_key, v.option_value, v.units, v.rate, u.prefix || v.code
@@ -161,13 +175,13 @@ kids AS (
 plan AS (
   SELECT k.child_id, k.unit_id, k.no, d.date,
     (d.date = '2026-11-23') AS holiday,
-    -- 上野（2）は 11/11・11/25 が欠席
+    -- 井上（2）は 11/11・11/25 が欠席
     (k.no = 2 AND d.date IN ('2026-11-11', '2026-11-25')) AS absent,
-    -- 小川（3）は 水曜が 18:30 まで（平日の3時間を90分こえる → 延長 区分2）
+    -- 上野（3）は 水曜が 19:00 まで（平日の3時間を90分こえる → 延長 区分2）
     (k.no = 3 AND extract(isodow FROM d.date) = 3) AS long_day,
     -- 加藤（6）は 金曜の送りが保護者
     (k.no = 6 AND extract(isodow FROM d.date) = 5) AS parent_dropoff,
-    -- 井上（4）は 11/30 が 15:30〜16:30 の1時間（区分1）
+    -- 江口（4）は 11/30 が 15:30〜16:30 の1時間（区分1）
     (k.no = 4 AND d.date = '2026-11-30') AS short_day
   FROM kids k CROSS JOIN days d
 )
@@ -190,7 +204,7 @@ SELECT child_id, unit_id, date,
   (CASE WHEN absent OR parent_dropoff THEN NULL WHEN holiday THEN '15:50' WHEN long_day THEN '19:20' ELSE '17:50' END)::time
 FROM plan;
 
--- 江口（5）は 11/3（祝日・火）も 9:30〜16:30（休業日の5時間を2時間こえる → 区分4＋延長 区分3）
+-- 小川（5）は 11/3（祝日・火）も 9:30〜16:30（休業日の5時間を2時間こえる → 区分4＋延長 区分3）
 INSERT INTO daily_attendance (
   child_id, unit_id, date, status, check_in_time, check_out_time, service_start_time, service_end_time,
   pickup_type, pickup_arrival_time, dropoff_arrival_time
@@ -227,3 +241,34 @@ SELECT
   (SELECT count(*) FROM benefit_certificates WHERE child_id::text LIKE 'd0000000-0000-0000-0000-00000000000%') AS certificates,
   (SELECT count(*) FROM daily_attendance WHERE child_id::text LIKE 'd0000000-0000-0000-0000-00000000000%' AND date >= '2026-10-01') AS attendance,
   (SELECT count(*) FROM billing_basic_rates) AS basic_rates;
+
+-- ── 上限額管理（11月） ─────────────────────────────────
+-- 上野（3）：ほかの事業所が上限管理。2か所の合計が上限をこえたので調整（結果3）。
+-- 当事業所の負担は 1,600円（管理事業所 3,000円＋当事業所 1,600円＝4,600円）
+DELETE FROM upper_limit_managements
+WHERE child_id::text LIKE 'd0000000-0000-0000-0000-00000000000%' AND year_month = '202611';
+
+WITH m AS (
+  INSERT INTO upper_limit_managements (child_id, year_month, manager_office_number, is_self_managed, result, copay_limit)
+  VALUES ('d0000000-0000-0000-0000-000000000003', '202611', '9900000099', false, '3', 4600)
+  RETURNING id
+)
+INSERT INTO upper_limit_management_offices (management_id, line_no, office_number, office_name, total_cost, copay_amount, managed_copay_amount)
+SELECT m.id, v.line_no, v.office_number, v.office_name, v.total_cost, v.copay_amount, v.managed
+FROM m CROSS JOIN (VALUES
+  (1, '9900000099', '見本の管理事業所', 80000, 4600, 3000),
+  (2, '0000000000', '試験用事業所', 133990, 4600, 1600)
+) AS v(line_no, office_number, office_name, total_cost, copay_amount, managed);
+
+-- 江口（4）：当事業所が上限管理。ほかの事業所と2か所で、合計が上限 37,200円の内（結果1）
+WITH m AS (
+  INSERT INTO upper_limit_managements (child_id, year_month, manager_office_number, is_self_managed, result, copay_limit)
+  VALUES ('d0000000-0000-0000-0000-000000000004', '202611', '0000000000', true, '1', 37200)
+  RETURNING id
+)
+INSERT INTO upper_limit_management_offices (management_id, line_no, office_number, office_name, total_cost, copay_amount, managed_copay_amount)
+SELECT m.id, v.line_no, v.office_number, v.office_name, v.total_cost, v.copay_amount, v.managed
+FROM m CROSS JOIN (VALUES
+  (1, '0000000000', '試験用事業所', 129420, 12942, 12942),
+  (2, '9900000098', '見本のほかの事業所', 50000, 5000, 5000)
+) AS v(line_no, office_number, office_name, total_cost, copay_amount, managed);
