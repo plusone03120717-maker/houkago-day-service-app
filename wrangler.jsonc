@@ -14,6 +14,9 @@
     "binding": "ASSETS"
   },
   "observability": { "enabled": true },
+  // 本番のアドレス（会社のドメインのサブドメイン）。DNS は同じ Cloudflare のアカウントにあるので、
+  // 出すと DNS のレコードと証明書が自動で作られる。名前を変えるときは src/lib/production-url.ts もそろえる
+  "routes": [{ "pattern": "houkago.plus-one-naruse.com", "custom_domain": true }],
   // 時刻は UTC（日本時間 − 9時間）。cloudflare/worker.ts の CRON_ROUTES と同じ値にする。
   // 曜日は名前（FRI・SUN）で書く。Cloudflare の数字の曜日は Vercel（0＝日曜）と数え方が違うため
   "triggers": {
@@ -29,6 +32,9 @@
   "env": {
     "staging": {
       "name": "houkago-app-staging",
+      // 本番のアドレス（routes）は引き継がない。試験環境は workers.dev のアドレスだけで動かす
+      "routes": [],
+      "workers_dev": true,
       // 試験環境では、決まった時刻の処理を動かさない
       // （試験中にスタッフへ LINE が届かないように）。確かめるときは手で呼ぶ
       "triggers": { "crons": [] }

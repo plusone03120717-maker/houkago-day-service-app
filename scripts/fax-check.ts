@@ -26,6 +26,7 @@ import {
   type FaxRunInput,
 } from '../src/lib/billing/fax-arrivals'
 import { previousYearMonthJST } from '../src/lib/billing/month-start'
+import { PRODUCTION_APP_URL } from '../src/lib/production-url'
 
 function loadEnv(path: string) {
   for (const line of readFileSync(path, 'utf8').split(/\r?\n/)) {
@@ -41,7 +42,6 @@ function loadEnv(path: string) {
 loadEnv('.env.local')
 
 const LINE_PUSH_API = 'https://api.line.me/v2/bot/message/push'
-const PRODUCTION_URL = 'https://houkago-day-service-app-kotti.vercel.app'
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -101,7 +101,7 @@ function printStatus(status: Awaited<ReturnType<typeof loadArrivalStatus>>) {
 async function main() {
   const [command, ...rest] = process.argv.slice(2)
   const dryRun = rest.includes('--dry-run')
-  const appUrl = PRODUCTION_URL
+  const appUrl = PRODUCTION_APP_URL
 
   if (command === 'processed') {
     const yearMonth = rest.find((a) => /^\d{6}$/.test(a)) ?? previousYearMonthJST()

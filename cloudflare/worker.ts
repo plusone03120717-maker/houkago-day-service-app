@@ -6,7 +6,8 @@
  * 呼んでいたのと同じ /api/cron/... を、同じ認証（Bearer CRON_SECRET）で呼ぶ。
  *
  * 時刻は wrangler.jsonc の triggers.crons と、下の CRON_ROUTES の両方に書く。
- * どちらも UTC（日本時間 − 9時間）。Vercel の vercel.json と同じ値にしてある。
+ * どちらも UTC（日本時間 − 9時間）。切り替えの前は Vercel の vercel.json の crons と同じ値にしてあった
+ * （切り替えで vercel.json からは外した。これからは、ここと wrangler.jsonc だけに書く）。
  */
 
 // .open-next/worker.js は組み立てのときに作られる。まだ無いときも、あるときも
@@ -27,7 +28,7 @@ type OpenNextHandler = {
   fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response>
 }
 
-/** cron の式 → 呼ぶ API（vercel.json の crons と同じ） */
+/** cron の式 → 呼ぶ API（wrangler.jsonc の triggers.crons と同じ） */
 export const CRON_ROUTES: Record<string, string> = {
   // 毎朝 6:00（日本時間）：前日の記録の抜け・おかしな値の点検
   '0 21 * * *': '/api/cron/anomaly-check',

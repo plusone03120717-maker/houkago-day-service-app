@@ -97,23 +97,58 @@ master の最新（#97〜#106・Next.js 16.5.1・前の月の訂正・無償化�
 - master の検証スクリプト（verify:kokuhoren・kokuhoren-resubmit・service-record・billing・breakdown-order・absent-limit・daytime-add・上限管理2本・児発）はすべて合格。
 - 試験用 DB に残したもの：10〜11月の請求データ（CSV 出力済みの印つき）と上限管理の見本。
 
-## 本番に切り替える前に用意するもの
+## 切り替えのための準備（2026-12-10 に済ませたもの）
 
-- 本番の値（Vercel の本番の環境変数と同じもの）を `.env.production`（Git に入れない）にまとめ、`wrangler secret bulk` で houkago-app に入れる。
-- **本番の Worker（houkago-app）は、切り替えの日まで出さない。** 出した時点で決まった時刻の処理が動き始め、Vercel の cron と二重に LINE が送られるため。切り替えの日に、Cloudflare に出すのと同時に vercel.json の crons を外して Vercel を出し直す（または Vercel の画面で Cron を止める）。
-- 本番のアドレスは **plus-one-naruse.com のサブドメイン** にする（12/7 依頼主の決定・作業は 12/10 のあと）。名前は切り替えの準備のときに決める（候補：houkago.plus-one-naruse.com）。
-  - plus-one-naruse.com は登録はエックスサーバーだが、DNS はすでに Cloudflare（houkago-app と同じ plus One のアカウント 9612750a…）。エックスサーバーは触らずに済み、費用も増えない。
-  - 足し方：wrangler.jsonc の本番に `"routes": [{ "pattern": "<名前>.plus-one-naruse.com", "custom_domain": true }]` を書いて出す（または Cloudflare の画面の Worker の「ドメインとルート」で足す）。DNS のレコードは自動で作られる。
-  - 今は `*.plus-one-naruse.com` のワイルドカードがエックスサーバーの「無効なURLです」の画面に向いている（12/7 確認）。Worker のアドレスを足すと、その名前だけ Worker が優先される。
-  - NEXT_PUBLIC_APP_URL をそのアドレスにして組み立てる。`src/app/api/cron/billing-month-start/route.ts`・`scripts/fax-check.ts`・`scripts/run-billing-month-start.ts` に書いてある vercel.app のアドレスも直す。
-- 古いアドレス（houkago-day-service-app-kotti.vercel.app）を開いた人は、新しいアドレスへ自動で移す（Vercel 側に転送を入れる）。ブラウザでログインする保護者のブックマークやホーム画面のアイコンがそのまま使えるので、保護者へのお知らせは要らない。LINE から開く人は liff.line.me のリンクが変わらないので影響なし。スタッフには新しいアドレスを1回伝える。戻すときは転送を外す。
-- Turnstile（ログイン画面）の本番のサイトキーの「使ってよいホスト名」に、新しいアドレスを足す。
-- Supabase（本番）の Authentication の URL の設定（Site URL・Redirect URLs）に新しいアドレスを足す（メールのリンクなどを使っている場合）。
-- LINE Developers：保護者・スタッフの LIFF のエンドポイント URL と、Messaging API の Webhook URL を新しいアドレスに変える（切り替えの日に。戻すときは Vercel のアドレスに戻す）。
+本番には触らず、移行ブランチの中だけで用意した。マージした時点で、Vercel 側は「古いアドレス → 新しいアドレスへの転送」だけになる。
 
-## 本番に切り替える日
+| もの | 中身 |
+|---|---|
+| 本番のアドレス | **houkago.plus-one-naruse.com**（12/7 の候補のまま）。名前を変えるときは `src/lib/production-url.ts`・`wrangler.jsonc` の routes・`vercel.json` の redirects・`scripts/cf.mjs` の PRODUCTION_APP_URL・`.env.cloudflare-production` をそろえる |
+| `wrangler.jsonc` | 本番（houkago-app）に、そのアドレスを custom_domain で付けた。試験環境は `routes: []`・workers.dev だけ（本番のアドレスを引き継がない） |
+| セキュリティ用のヘッダー | 前は vercel.json だけで付けていた（ほかのサイトに枠で埋めこませない X-Frame-Options など5つ）。Workers は vercel.json を読まないので、`next.config.ts` の headers() に移した。試験環境で5つとも付くことを確かめた |
+| 古いアドレスの書きこみ | 月初めの請求の知らせ（cron・手で動かすスクリプト）と FAX の点検スクリプトのリンクを、`src/lib/production-url.ts` の1か所から読むようにした |
+| `vercel.json` | crons と headers を外し、古いアドレス（houkago-day-service-app-kotti.vercel.app）で開かれたら、同じパスのまま新しいアドレスへ一時的な転送（307）をするようにした。307 なので、戻すときにブラウザに残らない |
+| `scripts/cf.mjs` | `secrets-production`（本番の Worker に秘密の値を入れる・一時ファイルはすぐ消す）と `deploy-production --cutover`（本番に出す）を足した。どちらも、本番の DB でない・アドレスが違う・要る値が空なら止まる。`--cutover` が無いと出さない（cron が Vercel と二重になるのを防ぐ） |
+| 本番の値の入れ物 | `.env.cloudflare-production`（Git に入れない）。名前だけ並べてあり、値はまだ空。`.env.production` という名前は Next.js が組み立てのときに自動で読み、試験環境の組み立てにまぎれこむので使わない |
 
-- 12/10 の国保連の締めのあと、利用の少ない日に切り替える。
-- Vercel は消さずに残す。不具合が出たら、LIFF のアドレスと LINE の Webhook の URL を Vercel のアドレスに戻すだけで元に戻せる。
-- 切り替えた日は Cloudflare の記録（Observability）でエラーを見張る。
-- 1〜2週間問題がなければ、Vercel の放デイのプロジェクトを止める。
+本番の値を Vercel から取り出すところだけは、Vercel の CLI がログアウトしていたので、まだ。
+
+## 切り替えの手順表
+
+### 前日まで
+
+1. **本番の値をそろえる**（依頼主の操作が1つ要る）
+   - 依頼主：`npx vercel login`（plus One のアカウント）。
+   - Claude：`npx vercel env pull .env.vercel-production --environment=production` で取り出し、`.env.cloudflare-production` に写す。NEXT_PUBLIC_APP_URL は新しいアドレスのまま。Vercel で「Sensitive」の値は取り出せないので、LINE Developers・Turnstile の画面から写す。写し終わったら `.env.vercel-production` は消す（どちらも Git に入らない）。
+2. **Turnstile**：本番のサイトキーの「使ってよいホスト名」に houkago.plus-one-naruse.com を足す（足すだけなので今の本番には影響しない。依頼主の了承を取ってから）。
+3. master の最新を移行ブランチに取りこみ、試験環境に出して、ログイン・出席・国保連 CSV を確かめる。vercel.json に新しい cron が増えていたら、`wrangler.jsonc` と `cloudflare/worker.ts` に写し、vercel.json からは外す。
+4. デバッグ担当に点検させる。
+
+Supabase の URL の設定は変えなくてよい（アプリはメールのリンクを使っていない。12/10 確認）。
+
+### 当日（平日の 10:00〜14:00 に行う）
+
+決まった時刻の処理は日本時間で 6:00・7:00（月末）・20:30・土曜0:00・日曜17:00/18:00。手順2から5のあいだは Vercel と Cloudflare の両方に cron があるので、この時間帯に重ねない。
+
+1. `node scripts/cf.mjs secrets-production`（本番の Worker に値を入れる）
+2. `node scripts/cf.mjs deploy-production --cutover`（組み立てて本番に出す。新しいアドレスの DNS と証明書が自動で作られる）
+3. 新しいアドレスで確かめる：ログイン（スタッフ）・ダッシュボード・出席管理・国保連請求。国保連 CSV は、Vercel と Cloudflare の両方から11月分を出してハッシュを比べる（どちらも DB は本番。出すと「CSV出力済」の印がつくので、締めで出し終わった月で行う）。
+4. LINE Developers（依頼主に画面を開いてもらう）：
+   - 保護者用 LIFF とスタッフ用 LIFF のエンドポイント URL を `https://houkago.plus-one-naruse.com/...` に変える（パスは今と同じ）。
+   - スタッフ用の公式アカウントの Messaging API の Webhook URL を `https://houkago.plus-one-naruse.com/api/line/webhook` に変え、「検証」で成功を見る。
+   - スマホで保護者 LIFF・スタッフ LIFF が開くことを見る。
+5. 移行ブランチを master にマージする（PR）。Vercel が出し直され、古いアドレスは新しいアドレスへ転送になり、Vercel の cron は無くなる。古いアドレスを開いて転送されること、Vercel の画面の Cron が空であることを見る。
+6. スタッフに新しいアドレスを伝える（文面は Claude が書いて yomiyasu で推敲）。保護者へのお知らせは要らない。
+7. Cloudflare の記録（Observability）でエラーを見張る。翌朝 6:00 の anomaly-check と夜 20:30 の punch-reminder が1回ずつ動いたことを見る。
+8. 切り替えたあとで確かめる（12/7 の決定）：FAX の送信・AI の相談窓口。
+
+### 戻し方（不具合が出たら）
+
+1. LINE Developers の LIFF 2つと Webhook の URL を、Vercel のアドレスに戻す。
+2. Vercel の画面で、マージの前のデプロイに Instant Rollback する（cron と、転送なしの状態に戻る）。
+3. Cloudflare の画面で houkago-app の cron（Triggers）を外す。新しいアドレスは残しておいてよい。
+
+### 切り替えのあと
+
+- 1〜2週間問題がなければ、Vercel の放デイのプロジェクトを止める（転送が無くなるので、その前にスタッフのブックマークが新しいアドレスになっているか確かめる）。
+- **これからの更新の出し方を決める。** 今は master にマージすると Vercel が自動で出し直している。切り替えのあとは Cloudflare に出す必要がある。おすすめは Cloudflare の Workers Builds を GitHub につなぐこと（master へのマージで自動で出る。公開用の値は Cloudflare の画面に置くので GitHub に出ない）。つなぐまでは、マージのたびに手元から `deploy-production --cutover` で出す。

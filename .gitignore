@@ -73,3 +73,9 @@ kokuhoren-forms-preview.html
 .env.staging
 .env.production
 .env*.local
+
+# 本番の Worker に秘密の値を入れるときの一時ファイル（scripts/cf.mjs がすぐ消す）
+.secrets-production.tmp.json
+.env.vercel-production
+# 本番（Cloudflare）の値。Next.js が自動で読まない名前にしてある
+.env.cloudflare-production

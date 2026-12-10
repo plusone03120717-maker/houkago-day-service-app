@@ -29,6 +29,22 @@ const nextConfig: NextConfig = {
       static: 180,
     },
   },
+  // セキュリティ用のヘッダー。前は vercel.json の headers だけで付けていたが、
+  // Cloudflare Workers は vercel.json を読まないので、どちらで動いても付くようにここで付ける
+  async headers() {
+    return [
+      {
+        source: '/(.*)',
+        headers: [
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+          { key: 'X-Frame-Options', value: 'DENY' },
+          { key: 'X-XSS-Protection', value: '1; mode=block' },
+          { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+          { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+        ],
+      },
+    ]
+  },
   // Supabase の画像を最適化できるように許可
   images: {
     remotePatterns: [
