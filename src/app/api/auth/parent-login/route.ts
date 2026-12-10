@@ -30,6 +30,10 @@ const hash = (value: string) =>
   createHash('sha256').update(`${process.env.SUPABASE_SERVICE_ROLE_KEY}:${value}`).digest('hex')
 
 function clientIp(request: NextRequest): string {
+  // Cloudflare Workers では cf-connecting-ip が本当の送り元。x-forwarded-for は利用者が
+  // 自分で付けて送れるので、先に読むと回数制限（同じ IP は10分に5回）をすり抜けられる
+  const cf = request.headers.get('cf-connecting-ip')
+  if (cf) return cf
   const forwarded = request.headers.get('x-forwarded-for')
   if (forwarded) return forwarded.split(',')[0].trim()
   return request.headers.get('x-real-ip') ?? 'unknown'

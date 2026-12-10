@@ -17,6 +17,9 @@
   // 本番のアドレス（会社のドメインのサブドメイン）。DNS は同じ Cloudflare のアカウントにあるので、
   // 出すと DNS のレコードと証明書が自動で作られる。名前を変えるときは src/lib/production-url.ts もそろえる
   "routes": [{ "pattern": "houkago.plus-one-naruse.com", "custom_domain": true }],
+  // 本番は会社のアドレスだけで開く（workers.dev とプレビューのアドレスは出さない）
+  "workers_dev": false,
+  "preview_urls": false,
   // 時刻は UTC（日本時間 − 9時間）。cloudflare/worker.ts の CRON_ROUTES と同じ値にする。
   // 曜日は名前（FRI・SUN）で書く。Cloudflare の数字の曜日は Vercel（0＝日曜）と数え方が違うため
   "triggers": {

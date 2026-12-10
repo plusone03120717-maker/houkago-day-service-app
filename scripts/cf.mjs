@@ -6,15 +6,18 @@
  *   node scripts/cf.mjs deploy-staging        組み立てて、試験環境（houkago-app-staging）に出す
  *   node scripts/cf.mjs secrets-production    .env.cloudflare-production の秘密の値を本番の Worker（houkago-app）に入れる
  *   node scripts/cf.mjs deploy-production --cutover
- *                                             組み立てて、本番（houkago-app）に出す。切り替えの日だけ。
+ *                                             組み立てて、本番（houkago-app）に出す。
  *                                             出した時点で決まった時刻の処理が動き始めるので、
- *                                             押しまちがえないよう --cutover を付けたときだけ動く
+ *                                             押しまちがえないよう --cutover を付けたときだけ動く。
+ *                                             保存していない変更があるとき・GitHub の同じブランチと
+ *                                             食い違うとき・master 以外のブランチ（切り替えの日の
+ *                                             feat/cloudflare-migration だけは許す）のときは止まる
  *
  * Windows でも同じように動くよう、環境変数の CF_BUILD=1（next.config.ts が出力先を
  * .next にする合図）をこのスクリプトで付ける。
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 
 const mode = process.argv[2] ?? 'build'
 const PRODUCTION_REF = 'hodlnaszbtlcfkhutbdv'
@@ -63,8 +66,52 @@ function loadProductionEnv() {
     for (const p of problems) console.error(`- ${p}`)
     process.exit(1)
   }
+  // 空でも止めないが、その機能が本番で黙って動かなくなるので、名前を出して知らせる
+  const emptyOptional = PRODUCTION_SECRET_KEYS.filter((k) => !PRODUCTION_REQUIRED.includes(k) && !prod[k])
+  if (emptyOptional.length > 0) {
+    console.warn(`注意：空の値があります（その機能だけ本番で動きません）: ${emptyOptional.join('、')}`)
+  }
   return prod
 }
+
+// OpenNext は組み立てのときに、これらのファイルの値を Worker の中に「予備の値」として組みこむ。
+// 本番の値（.env.local など）がまぎれこむと、試験環境から本番の LINE に送ってしまうおそれがあるので止める
+const LEAKY_ENV_FILES = ['.env', '.env.local', '.env.production', '.env.production.local']
+if (mode !== 'secrets-production') {
+  const found = LEAKY_ENV_FILES.filter((f) => existsSync(f))
+  if (found.length > 0) {
+    console.error(`組み立てに値がまぎれこむので止めます。次のファイルをこのフォルダの外へ移してください: ${found.join('、')}`)
+    process.exit(1)
+  }
+}
+
+/** 本番に出す前の確かめ：保存していない変更・GitHub との食い違い・ブランチ */
+function checkProductionTree() {
+  const git = (...args) => spawnSync('git', args, { encoding: 'utf8' }).stdout.trim()
+  // Next.js の開発サーバーが書きかえる AGENTS.md と、Supabase CLI の記録は見ない
+  const IGNORED = ['AGENTS.md', 'supabase/.temp/']
+  const dirty = git('status', '--porcelain', '--untracked-files=no')
+    .split('\n')
+    .filter(Boolean)
+    .filter((l) => !IGNORED.some((p) => l.slice(3).startsWith(p)))
+  const branch = git('rev-parse', '--abbrev-ref', 'HEAD')
+  spawnSync('git', ['fetch', '-q', 'origin', branch])
+  const head = git('rev-parse', 'HEAD')
+  const remote = git('rev-parse', `origin/${branch}`)
+  const problems = []
+  if (dirty.length > 0) problems.push(`保存していない変更があります: ${dirty.map((l) => l.slice(3)).join('、')}`)
+  if (head !== remote) problems.push(`GitHub の ${branch} と食い違っています（git pull / git push を先に）`)
+  if (branch !== 'master' && branch !== 'feat/cloudflare-migration') {
+    problems.push(`ブランチが ${branch} です（本番は master から出す。切り替えの日だけ feat/cloudflare-migration）`)
+  }
+  if (problems.length > 0) {
+    console.error('本番に出す前に直してください:')
+    for (const p of problems) console.error(`- ${p}`)
+    process.exit(1)
+  }
+  console.log(`本番に出す版：${branch} ${head.slice(0, 7)}`)
+}
+
 const env = { ...process.env, CF_BUILD: '1' }
 
 // Windows では、組み立ての最後のショートカット作りが権限で止まるので、
@@ -94,6 +141,7 @@ if (mode === 'deploy-production' && !process.argv.includes('--cutover')) {
   process.exit(1)
 }
 if (mode === 'deploy-production') {
+  checkProductionTree()
   const prod = loadProductionEnv()
   for (const [key, value] of Object.entries(prod)) {
     if (key.startsWith('NEXT_PUBLIC_')) env[key] = value
@@ -109,14 +157,14 @@ function run(cmd, args) {
 if (mode === 'secrets-production') {
   const prod = loadProductionEnv()
   const secrets = Object.fromEntries(PRODUCTION_SECRET_KEYS.filter((k) => prod[k]).map((k) => [k, prod[k]]))
-  // 秘密の値の一時ファイルは、入れ終わったらすぐ消す
-  const tmp = '.secrets-production.tmp.json'
-  writeFileSync(tmp, JSON.stringify(secrets))
-  try {
-    run('npx', ['wrangler', 'secret', 'bulk', tmp])
-  } finally {
-    rmSync(tmp, { force: true })
-  }
+  // 秘密の値はファイルに書かず、wrangler の標準入力へ直接わたす（失敗してもディスクに残らない）
+  const result = spawnSync('npx', ['wrangler', 'secret', 'bulk'], {
+    input: JSON.stringify(secrets),
+    stdio: ['pipe', 'inherit', 'inherit'],
+    env,
+    shell: process.platform === 'win32',
+  })
+  if (result.status !== 0) process.exit(result.status ?? 1)
   console.log(`本番の Worker に ${Object.keys(secrets).length} 個の値を入れました`)
   process.exit(0)
 }
