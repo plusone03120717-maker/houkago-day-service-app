@@ -91,7 +91,8 @@ function checkProductionTree() {
   const git = (...args) => spawnSync('git', args, { encoding: 'utf8' }).stdout.trim()
   // Next.js の開発サーバーが書きかえる AGENTS.md と、Supabase CLI の記録は見ない
   const IGNORED = ['AGENTS.md', 'supabase/.temp/']
-  const dirty = git('status', '--porcelain', '--untracked-files=no')
+  // 行の先頭の空白は状態を表すので、git() の trim を通さずに読む
+  const dirty = spawnSync('git', ['status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8' }).stdout
     .split('\n')
     .filter(Boolean)
     .filter((l) => !IGNORED.some((p) => l.slice(3).startsWith(p)))
