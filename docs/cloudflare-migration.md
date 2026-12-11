@@ -121,7 +121,7 @@ master の最新（#97〜#106・Next.js 16.5.1・前の月の訂正・無償化�
 | LINE_LIFF_STAFF_URL | `https://liff.line.me/` ＋スタッフ用 LIFF の ID（試験環境と同じ形） |
 | JFAX_GMAIL_USER | `src/lib/fax/send-jfax.ts` に書いてあるアドレス |
 | LINE_PARENT_CHANNEL_ACCESS_TOKEN | 12/12、LINE Developers の「ぷらすわん放課後デイ」（チャネル 2010543102・@427bkrak）の長期トークンを「コピー」で写した（再発行はしていない）。bot/info で有効を確かめた（何も送っていない） |
-| **JFAX_GMAIL_APP_PASSWORD** | **まだ**。Gmail のアプリ パスワードは後から見られないので、作り直すか控えから。無いと FAX が送れない |
+| JFAX_GMAIL_APP_PASSWORD | 12/12 に新しいアプリ パスワード「jFax Cloudflare」を作って入れた（Vercel が使う「jFax」は残してある。Vercel を止めたら「jFax」は消してよい）。Gmail へのログインだけ確かめた（送っていない） |
 | Turnstile の2つ・LIFF_STAFF_CHANNEL_ID・SUPPORT_BOT_MODEL | 今の本番にも無い。空のままでよい |
 
 ## 切り替えの手順表
