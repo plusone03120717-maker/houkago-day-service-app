@@ -10,45 +10,12 @@
       "maxDuration": 30
     }
   },
-  "crons": [
+  "redirects": [
     {
-      "path": "/api/cron/anomaly-check",
-      "schedule": "0 21 * * *"
-    },
-    {
-      "path": "/api/cron/punch-reminder",
-      "schedule": "30 11 * * *"
-    },
-    {
-      "path": "/api/cron/billing-month-start",
-      "schedule": "0 22 28-31 * *"
-    },
-    {
-      "path": "/api/cron/schedule-week-weekly-notify",
-      "schedule": "0 15 * * 5"
-    },
-    {
-      "path": "/api/cron/schedule-week-auto-notify",
-      "schedule": "0 8 * * 0"
-    },
-    {
-      "path": "/api/cron/schedule-week-remind",
-      "schedule": "0 9 * * 0"
-    }
-  ],
-  "headers": [
-    {
-      "source": "/(.*)",
-      "headers": [
-        { "key": "X-Content-Type-Options", "value": "nosniff" },
-        { "key": "X-Frame-Options", "value": "DENY" },
-        { "key": "X-XSS-Protection", "value": "1; mode=block" },
-        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
-        {
-          "key": "Permissions-Policy",
-          "value": "camera=(), microphone=(), geolocation=()"
-        }
-      ]
+      "source": "/:path*",
+      "has": [{ "type": "host", "value": "houkago-day-service-app-kotti.vercel.app" }],
+      "destination": "https://houkago.plus-one-naruse.com/:path*",
+      "permanent": false
     }
   ],
   "buildCommand": "npm run build",

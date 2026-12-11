@@ -7,12 +7,12 @@ import {
   previousYearMonthJST,
   runMonthStartBilling,
 } from '@/lib/billing/month-start'
+import { PRODUCTION_APP_URL } from '@/lib/production-url'
 
 // 毎回実行する必要があるためキャッシュさせない
 export const dynamic = 'force-dynamic'
 
 const LINE_PUSH_API = 'https://api.line.me/v2/bot/message/push'
-const PRODUCTION_URL = 'https://houkago-day-service-app-kotti.vercel.app'
 
 /**
  * 国保連請求の月初自動化（段階1）。
@@ -65,7 +65,7 @@ export async function GET(request: NextRequest) {
   const recipients = ((staffRaw ?? []) as { id: string; name: string; line_user_id: string | null }[])
     .filter((s) => s.line_user_id && !isRetiredOn(retired.staff.get(s.id), todayStr))
 
-  const text = monthStartNotice(report, process.env.NEXT_PUBLIC_APP_URL || PRODUCTION_URL)
+  const text = monthStartNotice(report, process.env.NEXT_PUBLIC_APP_URL || PRODUCTION_APP_URL)
   let notified = 0
   const failed: string[] = []
   for (const s of recipients) {
