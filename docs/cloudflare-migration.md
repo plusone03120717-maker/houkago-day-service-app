@@ -112,7 +112,17 @@ master の最新（#97〜#106・Next.js 16.5.1・前の月の訂正・無償化�
 | `scripts/cf.mjs` | `secrets-production`（本番の Worker に秘密の値を入れる。値はファイルに書かず wrangler に直接わたす）と `deploy-production --cutover`（本番に出す）を足した。本番の DB でない・アドレスが違う・要る値が空・保存していない変更がある・GitHub と食い違う・ブランチが master（切り替えの日だけ feat/cloudflare-migration）でない、のどれかなら止まる。空の任意の値は名前を出して知らせる。`.env`・`.env.local` などがフォルダにあると、組み立てに値がまぎれこむので止まる |
 | 本番の値の入れ物 | `.env.cloudflare-production`（Git に入れない）。名前だけ並べてあり、値はまだ空。`.env.production` という名前は Next.js と OpenNext が組み立てのときに自動で読むので使わない |
 
-本番の値を Vercel から取り出すところだけは、Vercel の CLI がログアウトしていたので、まだ。
+本番の値は 12/12 に Vercel から取り出して `.env.cloudflare-production` に写した。Vercel で「Sensitive」の値は取り出せないので、次のように埋めた：
+
+| 名前 | どうしたか |
+|---|---|
+| NEXT_PUBLIC_LIFF_ID・NEXT_PUBLIC_LIFF_STAFF_ID | 本番の画面のプログラム（公開されている）から読んだ。保護者用 2010543259-9JWQ12z8・スタッフ用 2010803275-Sm20jNsR |
+| LINE_CHANNEL_ID | 保護者用 LIFF の前半（2010543259）。手元の .env.local とも一致 |
+| LINE_LIFF_STAFF_URL | `https://liff.line.me/` ＋スタッフ用 LIFF の ID（試験環境と同じ形） |
+| JFAX_GMAIL_USER | `src/lib/fax/send-jfax.ts` に書いてあるアドレス |
+| **LINE_PARENT_CHANNEL_ACCESS_TOKEN** | **まだ**。保護者用の公式アカウントの Messaging API のチャネルアクセストークン（長期）。無いと、週の予定のお知らせ（日曜17時）が保護者に送られない |
+| **JFAX_GMAIL_APP_PASSWORD** | **まだ**。Gmail のアプリ パスワードは後から見られないので、作り直すか控えから。無いと FAX が送れない |
+| Turnstile の2つ・LIFF_STAFF_CHANNEL_ID・SUPPORT_BOT_MODEL | 今の本番にも無い。空のままでよい |
 
 ## 切り替えの手順表
 
@@ -122,7 +132,7 @@ master の最新（#97〜#106・Next.js 16.5.1・前の月の訂正・無償化�
    - 依頼主：`npx vercel login`（plus One のアカウント）。
    - Claude：Vercel につないである元のリポジトリ（`F:\放課後デイサービス管理アプリ`。`.vercel` がある）で `npx vercel env pull <scratchpad>/vercel-production.env --environment=production` を動かして取り出す。C:\houkago-cloudflare には `.vercel` が無いので、そこでは動かさない（別のプロジェクトを作ってしまうおそれ）。取り出した値を `.env.cloudflare-production` に写し、取り出したファイルは消す。NEXT_PUBLIC_APP_URL は新しいアドレスのまま。Vercel で「Sensitive」の値は取り出せないので、LINE Developers・Turnstile の画面から写す。
 2. **LINE の Webhook を2つとも見る**：スタッフ用・保護者用の公式アカウントの Messaging API の Webhook URL を、いま何が登録されているかを控える（アプリには `/api/line/webhook` と `/api/line-webhook` の2つがあり、中身が違う。操作マニュアルは `/api/line-webhook` を案内している）。当日は**パスは今のまま、ホスト名だけ**変える。
-3. **Turnstile**：本番のサイトキーの「使ってよいホスト名」に houkago.plus-one-naruse.com を足す（足すだけなので今の本番には影響しない。依頼主の了承を取ってから）。
+3. **Turnstile**：今の本番（Vercel）には Turnstile の値が入っていない（12/12 に取り出して確認）。保護者ログインは Turnstile なしで動いているので、切り替えでも入れない（入れるなら別の件として、サイトキーを作ってから）。
 4. master の最新を移行ブランチに取りこみ、試験環境に出して、ログイン・出席・国保連 CSV を確かめる。vercel.json に新しい cron が増えていたら、`wrangler.jsonc` と `cloudflare/worker.ts` に写し、vercel.json からは外す。移行ブランチの Vercel のプレビュー版の組み立てが通っていることも見る（マージのあとの Vercel の組み立てが失敗しないように）。
 5. デバッグ担当に点検させる。
 6. **前日から当日のマージまで、master へのマージを止める**（PR の自動マージも止める）。あいだに入ると、本番に出す版からその分が抜ける。
