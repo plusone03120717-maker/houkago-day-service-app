@@ -120,7 +120,7 @@ master の最新（#97〜#106・Next.js 16.5.1・前の月の訂正・無償化�
 | LINE_CHANNEL_ID | 保護者用 LIFF の前半（2010543259）。手元の .env.local とも一致 |
 | LINE_LIFF_STAFF_URL | `https://liff.line.me/` ＋スタッフ用 LIFF の ID（試験環境と同じ形） |
 | JFAX_GMAIL_USER | `src/lib/fax/send-jfax.ts` に書いてあるアドレス |
-| **LINE_PARENT_CHANNEL_ACCESS_TOKEN** | **まだ**。保護者用の公式アカウントの Messaging API のチャネルアクセストークン（長期）。無いと、週の予定のお知らせ（日曜17時）が保護者に送られない |
+| LINE_PARENT_CHANNEL_ACCESS_TOKEN | 12/12、LINE Developers の「ぷらすわん放課後デイ」（チャネル 2010543102・@427bkrak）の長期トークンを「コピー」で写した（再発行はしていない）。bot/info で有効を確かめた（何も送っていない） |
 | **JFAX_GMAIL_APP_PASSWORD** | **まだ**。Gmail のアプリ パスワードは後から見られないので、作り直すか控えから。無いと FAX が送れない |
 | Turnstile の2つ・LIFF_STAFF_CHANNEL_ID・SUPPORT_BOT_MODEL | 今の本番にも無い。空のままでよい |
 
