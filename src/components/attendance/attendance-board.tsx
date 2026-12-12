@@ -24,6 +24,9 @@ import { formatDate, getTodayJST } from '@/lib/utils'
 import { ALL_UNITS, unitChildKey } from '@/lib/attendance-board-data'
 import { transportTimeOf, shiftTime } from '@/lib/schedule-defaults'
 import { deleteUsageDay, ABSENT_CLEARED_FIELDS } from '@/lib/usage-day'
+import { absentToAttendedMessage, isAttendedWithoutTime } from '@/lib/attendance-safeguards'
+import { loadBoardCheckData, boardCheckProgress, missingLabel, type BoardCheckData } from '@/lib/liff-check-board'
+import { LIFF_CHECK_START_DATE, nowJstHHMM } from '@/lib/liff-check-rules'
 import { MonthlyAttendanceView } from './monthly-attendance-view'
 import {
   EasyAttendancePanel,
@@ -35,6 +38,7 @@ import {
   type EasyState,
 } from './easy-attendance-panel'
 import { switchTimeFor, SWITCH_TIME_HOLIDAY } from '@/lib/daytime-switch'
+import { formatDaytimeSegments, hasMorningDaytime } from '@/lib/daytime-morning'
 import { AbsenceReasonInput } from './absence-reason-input'
 import {
   TransportDaytimePanel,
@@ -43,8 +47,9 @@ import {
   isBlankFields,
   applyScheduleDefaults,
   applyTransportDefaults,
-  hasBlankTransport,
+  isSchedulePresetFields,
   buildTransportUpdate,
+  morningFieldsError,
   type TransportRow,
   type TransportFields,
   type ScheduleDefaults,
@@ -67,6 +72,9 @@ export type Reservation = {
   unit_id: string
   date: string
   status: string
+  /** その日の予約の送迎時刻（保護者の利用連絡を承認した日だけ入る）。LINE の未チェックの予定の時刻に使う */
+  pickup_time?: string | null
+  dropoff_time?: string | null
   children: {
     id: string
     name: string
@@ -115,6 +123,11 @@ interface Props {
   switchTimeByChild?: Record<string, string>
   /** その日の保護者の連絡で、まだ処理していないもの（児童ID → お休みか利用か） */
   pendingContactByChild?: Record<string, 'absent' | 'attending'>
+  /**
+   * 週の予定のお知らせへの保護者の確認（@/lib/schedule-week-confirm-db の loadDayParentConfirmations）。
+   * confirmed＝確認ずみでその日は変わっていない、changed＝確認のあとでその日を施設が変えた
+   */
+  parentConfirmByChild?: Record<string, 'confirmed' | 'changed'>
   /** その日の承認ずみの利用連絡の区分（児童ID → service_type） */
   approvedServiceTypeByChild?: Record<string, string>
   /** 過ぎた日で、出席も欠席も付いていない記録（予定のまま）の日と件数 */
@@ -148,6 +161,7 @@ export function AttendanceBoard({
   canEdit = true,
   switchTimeByChild = {},
   pendingContactByChild = {},
+  parentConfirmByChild = {},
   approvedServiceTypeByChild = {},
   pastUnrecorded = [],
 }: Props) {
@@ -259,6 +273,40 @@ export function AttendanceBoard({
     }
   }, [supabase, selectedUnitId, isAllUnits, date])
 
+  // スタッフ LINE の送迎チェック（LINE ✓・未チェック・@/lib/liff-check-board）。今日と過去の日だけ。
+  // 出席の行が変わるたび（Realtime で取り直したときも）チェックも取り直す
+  // 数えるのは使い始めの日（LIFF_CHECK_START_DATE）から。今日は予定の時刻を過ぎた分だけ（1分ごとに見直す）
+  const isCheckTarget = date <= getTodayJST() && date >= LIFF_CHECK_START_DATE
+  const [nowHHMM, setNowHHMM] = useState(() => nowJstHHMM())
+  useEffect(() => {
+    if (!isCheckTarget || date !== getTodayJST()) return
+    const t = setInterval(() => setNowHHMM(nowJstHHMM()), 60_000)
+    return () => clearInterval(t)
+  }, [isCheckTarget, date])
+  const checkUnitIdsKey = (isAllUnits ? units.map((u) => u.id) : [selectedUnitId]).join(',')
+  const [lineChecks, setLineChecks] = useState<{ key: string; data: BoardCheckData } | null>(null)
+  useEffect(() => {
+    if (!isCheckTarget || !checkUnitIdsKey) return
+    let cancelled = false
+    void loadBoardCheckData(supabase, checkUnitIdsKey.split(','), date).then((data) => {
+      if (!cancelled) setLineChecks({ key: boardKey, data })
+    })
+    return () => { cancelled = true }
+  }, [supabase, checkUnitIdsKey, date, rows, isCheckTarget, boardKey])
+  const lineData = isCheckTarget && lineChecks?.key === boardKey ? lineChecks.data : null
+  const lineProgressOf = (res: Reservation) =>
+    lineData && res.status !== 'cancel_waiting'
+      ? boardCheckProgress(lineData, res.unit_id, res.child_id, attOf(res), {
+          date,
+          today: getTodayJST(),
+          nowHHMM,
+          plan: scheduleDefaultsByKey[unitChildKey(res.unit_id, res.child_id)],
+          rsv: { pickup_time: res.pickup_time ?? null, dropoff_time: res.dropoff_time ?? null },
+        })
+      : null
+  const scrollToRow = (key: string) =>
+    document.getElementById(`att-row-${key}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+
   // DBの値が空の場合は利用スケジュールの初期値を自動セット
   const buildInitialFields = (a: Attendance): TransportFields => {
     const base = initFields(a, defaultServiceEndTime)
@@ -276,16 +324,8 @@ export function AttendanceBoard({
   const isSchedulePreset = (a: Attendance): boolean => {
     const sched = scheduleDefaultsByKey[unitChildKey(a.unit_id, a.child_id)]
     if (!sched || savedOnce.has(a.id)) return false
-    const base = initFields(a, defaultServiceEndTime)
-    // 両方の日の帰りは日中一時の欄に入るので、放デイの帰りが空でも「未入力」ではない
-    if (base.daytimeSupport && (base.daytimeDropoffDepartureTime || base.daytimeDropoffArrivalTime)) {
-      if (isBlankFields(base)) return true
-      const pickupBlank = !base.pickupDepartureTime && !base.pickupArrivalTime &&
-        !base.daytimePickupDepartureTime && !base.daytimePickupArrivalTime
-      return pickupBlank
-    }
-    // 送迎の欄だけを埋めた場合も「予定値を表示中」であることに変わりはない
-    return isBlankFields(base) || hasBlankTransport(base)
+    // 予定で埋めた欄があるときだけ「未保存」。いつも行きだけ・帰りだけの子が、保存後も「未保存」と出ないように
+    return isSchedulePresetFields(initFields(a, defaultServiceEndTime), buildInitialFields(a))
   }
 
   const getFields = (a: Attendance): TransportFields =>
@@ -476,6 +516,9 @@ export function AttendanceBoard({
 
   const handleSaveTransport = async (a: Attendance) => {
     if (!canEdit) return
+    // 朝の日中一時の時刻・お迎えの欄が食い違ったまま保存しない（かんたん入力からの保存も同じ）
+    const morningErr = morningFieldsError(getFields(a))
+    if (morningErr) { alert(morningErr); return }
     setTransportSaving(a.id)
     // 更新後の行を受け取ってローカルへ反映する（ページ全体の再取得は不要）
     const { data, error } = await supabase
@@ -552,8 +595,13 @@ export function AttendanceBoard({
       )
       if (!ok) return
     }
-    setSaving(unitChildKey(unitId, childId))
     const existing = attendanceMap[unitChildKey(unitId, childId)]
+    // 安全策：欠席の子を出席に変えるときは確かめる（欠席→出席の押しまちがいで、時間が空の出席が残った・11/17）
+    if (updates.status === 'attended') {
+      const msg = absentToAttendedMessage(existing?.status)
+      if (msg && !window.confirm(msg)) return
+    }
+    setSaving(unitChildKey(unitId, childId))
 
     // 出席マーク時に利用スケジュールの時間を自動同期する。
     // ただし「すでに時刻が入っている項目」は上書きしない。
@@ -582,6 +630,12 @@ export function AttendanceBoard({
       ? { ...scheduledTimes, ...updates, absence_reason: null }
       : { ...scheduledTimes, ...updates }
 
+    // 安全策：出席にしても利用時間が入らなかったときは、入力欄を開いて気づけるようにする
+    // （いつもの予定がない子や、欠席で時間が消えた日は、出席を押しても時間が入らない）
+    const openIfNoTime = (row: Attendance) => {
+      if (updates.status === 'attended' && isAttendedWithoutTime(row)) setExpanded(row.id)
+    }
+
     if (existing) {
       const { data, error } = await supabase
         .from('daily_attendance')
@@ -590,7 +644,7 @@ export function AttendanceBoard({
         .select('*')
         .single()
       if (error) { alert(`更新エラー: ${error.message}`); setSaving(null); return }
-      if (data) applyRow(data as unknown as Attendance)
+      if (data) { applyRow(data as unknown as Attendance); openIfNoTime(data as unknown as Attendance) }
     } else {
       const { data, error } = await supabase
         .from('daily_attendance')
@@ -606,7 +660,7 @@ export function AttendanceBoard({
         .select('*')
         .single()
       if (error) { alert(`登録エラー: ${error.message}`); setSaving(null); return }
-      if (data) applyRow(data as unknown as Attendance)
+      if (data) { applyRow(data as unknown as Attendance); openIfNoTime(data as unknown as Attendance) }
     }
 
     // 欠席になった場合、送迎スケジュールからも削除
@@ -780,6 +834,30 @@ export function AttendanceBoard({
           </div>
         </div>
       )}
+
+      {/* スタッフ LINE の送迎チェックが欠けている子（今日と過去の日） */}
+      {view === 'day' && lineData && (() => {
+        const missing = resList.filter((r) => r.children && (lineProgressOf(r)?.missing ?? 0) > 0)
+        if (missing.length === 0) return null
+        return (
+          <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-800">
+            <p className="font-semibold">LINE の未チェック {missing.length}人</p>
+            <p className="text-xs text-red-700">送迎の「乗った・送った」、送迎なしの「来た・帰った」が押されていない子です。押すとその子の行へ移ります</p>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {missing.map((r) => (
+                <button
+                  key={`${r.unit_id}|${r.id}`}
+                  type="button"
+                  onClick={() => scrollToRow(unitChildKey(r.unit_id, r.child_id))}
+                  className="rounded-full border border-red-300 bg-white px-2.5 py-0.5 text-xs font-medium text-red-700 hover:bg-red-100"
+                >
+                  {r.children?.name}（{missingLabel(lineProgressOf(r)!)}）
+                </button>
+              ))}
+            </div>
+          </div>
+        )
+      })()}
 
       {bulkNote && (
         <div className="flex items-start justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
@@ -969,8 +1047,10 @@ export function AttendanceBoard({
                     ? `${daytimeTransportStart || '—'}〜${daytimeTransportEnd || '—'}`
                     : ''
 
+                const lineProgress = lineProgressOf(res)
+
                 return (
-                  <div key={`${res.unit_id}|${res.id}`}>
+                  <div key={`${res.unit_id}|${res.id}`} id={`att-row-${rowKey}`}>
                   <Card
                     className={`overflow-hidden ${isUnrecorded ? 'bg-yellow-50' : ''} ${
                       isAbsent ? 'opacity-70' : ''
@@ -1003,6 +1083,23 @@ export function AttendanceBoard({
                           {isUnrecorded && (
                             <Badge variant="warning" className="text-xs">未記録</Badge>
                           )}
+                          {/* スタッフ LINE の送迎チェック（@/lib/liff-check-board） */}
+                          {lineProgress && lineProgress.missing > 0 ? (
+                            <span
+                              className="rounded-full bg-red-600 px-2 py-0.5 text-xs font-bold text-white"
+                              title={`LINE で押されていません：${missingLabel(lineProgress)}`}
+                            >
+                              未チェック
+                            </span>
+                          ) : lineProgress?.anyLine ? (
+                            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200" title="スタッフ LINE で押されています">
+                              LINE ✓
+                            </span>
+                          ) : lineProgress?.anyPc ? (
+                            <span className="text-xs text-gray-400" title="LINE を使わずに、出席管理で入力されています">
+                              PC で入力
+                            </span>
+                          ) : null}
                           {confirmedPlan && (
                             <Badge variant="secondary" className="text-xs bg-indigo-50 text-indigo-700">予定確定ずみ（出席はまだ）</Badge>
                           )}
@@ -1020,6 +1117,23 @@ export function AttendanceBoard({
                           {sourceLabel && (
                             <span className={`ml-2 ${sourceLabel === 'いつもどおり' ? 'text-gray-400' : 'text-amber-600 font-medium'}`}>
                               予定の元：{sourceLabel}
+                            </span>
+                          )}
+                          {/* 週の予定のお知らせに、保護者が「確認しました」を押したか（利用状況の画面と同じ決め方） */}
+                          {parentConfirmByChild[child.id] === 'confirmed' && (
+                            <span className="ml-2 text-red-600 font-medium" title="週の予定のお知らせに、保護者が「確認しました」を押しています。この日の予定はそのあと変わっていません">
+                              保護者確認ずみ
+                            </span>
+                          )}
+                          {parentConfirmByChild[child.id] === 'changed' && (
+                            <span className="ml-2 rounded-full bg-amber-50 px-2 py-0.5 text-amber-800 font-medium ring-1 ring-amber-300">
+                              保護者の確認のあとで予定を変更（変更後の確認はまだ）
+                            </span>
+                          )}
+                          {/* 日中一時を2回使う日（朝の日中一時・@/lib/daytime-morning）は、両方の時間を出す */}
+                          {hasMorningDaytime(att) && (
+                            <span className="ml-2 text-purple-600 font-medium" title="放デイの前と後の2回、日中一時を使う日">
+                              日中一時2回：{formatDaytimeSegments(att)}
                             </span>
                           )}
                         </div>

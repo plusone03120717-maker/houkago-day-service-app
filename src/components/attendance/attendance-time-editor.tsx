@@ -10,6 +10,9 @@ type Props = {
   daytimeSupport: boolean
   daytimeSupportStartTime: string | null
   daytimeSupportEndTime: string | null
+  /** 朝の日中一時（放デイの前にもう1回使う分・@/lib/daytime-morning）。ない日は null か省略 */
+  daytimeMorningStartTime?: string | null
+  daytimeMorningEndTime?: string | null
 }
 
 export function AttendanceTimeEditor({
@@ -19,6 +22,8 @@ export function AttendanceTimeEditor({
   daytimeSupport,
   daytimeSupportStartTime,
   daytimeSupportEndTime,
+  daytimeMorningStartTime = null,
+  daytimeMorningEndTime = null,
 }: Props) {
   const supabase = createClient()
   const [saving, setSaving] = useState(false)
@@ -49,6 +54,25 @@ export function AttendanceTimeEditor({
           onBlur={(e) => updateField('service_end_time', e.target.value)}
         />
       </div>
+      {/* 朝の日中一時がある日だけ出す。足す・外すは送迎も動くので、出席管理の「くわしく直す」から */}
+      {daytimeSupport && (daytimeMorningStartTime || daytimeMorningEndTime) && (
+        <div className="flex items-center gap-1 text-xs text-teal-600" title="放デイの前の日中一時（足す・外すは出席管理の「くわしく直す」から）">
+          <span className="shrink-0 font-medium">朝の日中一時:</span>
+          <input
+            type="time"
+            defaultValue={daytimeMorningStartTime?.slice(0, 5) ?? ''}
+            className={inputClass}
+            onBlur={(e) => updateField('daytime_morning_start_time', e.target.value)}
+          />
+          <span className="text-gray-400">〜</span>
+          <input
+            type="time"
+            defaultValue={daytimeMorningEndTime?.slice(0, 5) ?? ''}
+            className={inputClass}
+            onBlur={(e) => updateField('daytime_morning_end_time', e.target.value)}
+          />
+        </div>
+      )}
       {daytimeSupport && (
         <div className="flex items-center gap-1 text-xs text-teal-600">
           <span className="shrink-0 font-medium">日中一時:</span>

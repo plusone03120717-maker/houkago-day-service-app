@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/server'
+import { sortUnits } from '@/lib/unit-order'
 import Link from 'next/link'
 import { PrintButton } from '@/components/documents/print-button'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
@@ -78,7 +79,7 @@ export default async function CopaymentListPage({
 
   const facility = facilityRaw as unknown as Facility | null
   const billingMonthly = (billingRaw ?? []) as unknown as BillingMonthly[]
-  const units = (unitsRaw ?? []) as unknown as { id: string; name: string }[]
+  const units = sortUnits((unitsRaw ?? []) as unknown as { id: string; name: string }[])
 
   // 実費の集計（child_idごと）
   const actualCostMap = new Map<string, number>()

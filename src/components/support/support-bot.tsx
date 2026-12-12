@@ -189,7 +189,9 @@ export function SupportBot() {
             'z-50 flex flex-col overflow-hidden bg-white',
             expanded && area
               ? 'fixed border-l border-gray-200 shadow-xl'
-              : 'absolute right-0 top-11 max-h-[min(38rem,calc(100vh-6rem))] w-[min(24rem,calc(100vw-2.5rem))] rounded-xl border border-gray-200 shadow-2xl',
+              // スマホではアイコンの右にベルとログアウトが並ぶので、アイコンにそろえると左にはみ出す。
+              // 画面の左右に余白を残して、ヘッダーの真下に広げる
+              : 'fixed inset-x-3 top-16 max-h-[calc(100dvh-5rem)] sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 sm:max-h-[min(38rem,calc(100vh-6rem))] sm:w-[min(24rem,calc(100vw-2.5rem))] rounded-xl border border-gray-200 shadow-2xl',
           )}
           style={expanded && area ? area : undefined}
         >
@@ -235,8 +237,12 @@ export function SupportBot() {
                   role={m.role}
                   content={m.content}
                   checked={m.checked}
-                  // 記録を開いたら会話を小さく戻し、開いた画面が見えるようにする
-                  onNavigate={() => setExpanded(false)}
+                  // 記録を開いたら会話を小さく戻し、開いた画面が見えるようにする。
+                  // スマホではパネルが画面のほとんどを覆うので、パネルごと閉じる
+                  onNavigate={() => {
+                    setExpanded(false)
+                    if (window.matchMedia('(max-width: 639px)').matches) setOpen(false)
+                  }}
                 />
               ))}
 

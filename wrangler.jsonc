@@ -1,0 +1,46 @@
+// Cloudflare Workers の設定（OpenNext で Next.js を動かす）。
+//
+// 本番（houkago-app）と試験（houkago-app-staging）の2つを分けて置く。
+// 環境変数・キーは Cloudflare の管理画面か `wrangler secret bulk` で入れる
+// （このファイルには書かない）。
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "main": "cloudflare/worker.ts",
+  "name": "houkago-app",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "observability": { "enabled": true },
+  // 本番のアドレス（会社のドメインのサブドメイン）。DNS は同じ Cloudflare のアカウントにあるので、
+  // 出すと DNS のレコードと証明書が自動で作られる。名前を変えるときは src/lib/production-url.ts もそろえる
+  "routes": [{ "pattern": "houkago.plus-one-naruse.com", "custom_domain": true }],
+  // 本番は会社のアドレスだけで開く（workers.dev とプレビューのアドレスは出さない）
+  "workers_dev": false,
+  "preview_urls": false,
+  // 時刻は UTC（日本時間 − 9時間）。cloudflare/worker.ts の CRON_ROUTES と同じ値にする。
+  // 曜日は名前（FRI・SUN）で書く。Cloudflare の数字の曜日は Vercel（0＝日曜）と数え方が違うため
+  "triggers": {
+    "crons": [
+      "0 21 * * *",
+      "30 11 * * *",
+      "0 22 28-31 * *",
+      "0 15 * * FRI",
+      "0 8 * * SUN",
+      "0 9 * * SUN"
+    ]
+  },
+  "env": {
+    "staging": {
+      "name": "houkago-app-staging",
+      // 本番のアドレス（routes）は引き継がない。試験環境は workers.dev のアドレスだけで動かす
+      "routes": [],
+      "workers_dev": true,
+      // 試験環境では、決まった時刻の処理を動かさない
+      // （試験中にスタッフへ LINE が届かないように）。確かめるときは手で呼ぶ
+      "triggers": { "crons": [] }
+    }
+  }
+}

@@ -4,8 +4,6 @@ import { getSessionUserId } from '@/lib/auth'
 import { hasEditAccess } from '@/lib/require-admin'
 import {
   PARENT_CONTACT_COLUMNS,
-  applyParentContact,
-  revertParentContact,
   checkUnitChoice,
   type ParentContact,
 } from '@/lib/parent-contact-schedule'
@@ -13,7 +11,7 @@ import {
   validateAssignment,
   type ServiceAssignment,
 } from '@/lib/parent-contact-service'
-import { withParentChangeAck } from '@/lib/schedule-week-confirm-db'
+import { decideParentContact } from '@/lib/parent-contact-approval'
 
 const STATUSES = ['pending', 'approved', 'rejected'] as const
 type ApprovalStatus = (typeof STATUSES)[number]
@@ -70,45 +68,11 @@ export async function POST(req: NextRequest) {
       if (problem) return NextResponse.json({ error: problem }, { status: 400 })
     }
 
-    const { error } = await supabase
-      .from('parent_attendance_contacts')
-      .update({
-        approval_status: approvalStatus,
-        is_new: approvalStatus === 'pending',
-        // 承認の履歴に「だれが・いつ」を出す。未承認に戻したときは消す
-        reviewed_at: approvalStatus === 'pending' ? null : new Date().toISOString(),
-        reviewed_by: approvalStatus === 'pending' ? null : userId,
-      } as never)
-      .eq('id', id)
+    // 承認・非承認の記録と予定への反映（スタッフ LINE の承認画面と同じ処理・@/lib/parent-contact-approval）
+    const result = await decideParentContact(supabase, contact, userId, approvalStatus, assignment)
+    if (result.error) return NextResponse.json({ error: result.error }, { status: 500 })
 
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-
-    // 予定への反映。反映に失敗しても承認の記録そのものは残す（スタッフが
-    // 利用状況画面で手当てできるよう、理由だけ warning として返す）
-    // 承認は保護者が自分で頼んだ変更なので、週の予定の「確認ずみ」は崩さない
-    // （@/lib/schedule-week-confirm-db）。非承認・未承認に戻して予定が元に戻るのは
-    // 保護者の知らない変更なので包まず、「変更後まだ」にする
-    const result =
-      approvalStatus === 'approved'
-        ? await withParentChangeAck(contact.child_id, contact.date, () =>
-            applyParentContact(supabase, contact, userId, assignment)
-          )
-        : await revertParentContact(supabase, contact)
-
-    // 反映できなかった理由を連絡に残す（承認の履歴と毎朝の入力チェックに出す）。
-    // 利用の連絡を承認したときだけ。反映できた・非承認にした・未承認に戻したときは消す
-    const applyError =
-      approvalStatus === 'approved' && contact.status === 'attending' ? result.error ?? null : null
-    const { error: markError } = await supabase
-      .from('parent_attendance_contacts')
-      .update({
-        apply_error: applyError,
-        apply_error_at: applyError ? new Date().toISOString() : null,
-      } as never)
-      .eq('id', id)
-    if (markError) console.error('[parent-contacts/approval] apply_error', markError.message)
-
-    return NextResponse.json({ ok: true, warning: result.error })
+    return NextResponse.json({ ok: true, warning: result.warning })
   } catch (err) {
     console.error('[parent-contacts/approval]', err)
     return NextResponse.json({ error: 'サーバーエラー' }, { status: 500 })

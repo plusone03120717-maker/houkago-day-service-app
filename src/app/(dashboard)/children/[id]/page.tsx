@@ -201,6 +201,7 @@ export default async function ChildDetailPage({
           { href: `/attendance/child/${id}`, icon: CalendarDays, label: '支援記録', color: 'text-teal-600 bg-teal-50' },
           { href: `/children/${id}/schedule`, icon: CalendarDays, label: '利用スケジュール', color: 'text-cyan-600 bg-cyan-50' },
           { href: `/children/${id}/assessments`, icon: BarChart2, label: 'アセスメント', color: 'text-purple-600 bg-purple-50' },
+          { href: `/children/${id}/notable-records`, icon: AlertTriangle, label: '特記事項', color: 'text-amber-600 bg-amber-50' },
           { href: `/children/${id}/medications`, icon: Pill, label: '服薬管理', color: 'text-green-600 bg-green-50' },
           { href: `/incidents?childId=${id}`, icon: ShieldAlert, label: '事故報告', color: 'text-red-600 bg-red-50' },
         ].map(({ href, icon: Icon, label, color }) => (

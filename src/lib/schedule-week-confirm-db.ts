@@ -4,12 +4,14 @@ import type { FacilityScheduleDay } from '@/components/parent/usage-contact-cale
 import { getTodayJST } from '@/lib/utils'
 import {
   buildWeekSnapshots,
+  changedDates,
   childWeekState,
   daySignature,
   monthsOfWeek,
   parentWeekState,
   weekEnd,
   weekStartOf,
+  withDatesCaughtUp,
   type ChildWeekState,
   type DaySnapshot,
 } from '@/lib/schedule-week-confirm'
@@ -167,6 +169,70 @@ export async function loadStaffWeekOverview(weekStart: string): Promise<StaffWee
       : null,
     rows,
   }
+}
+
+/** 出席管理に出す、その日の保護者の確認 */
+export type DayParentConfirm =
+  /** 週の予定を確認ずみで、その日の予定はそのあと変わっていない */
+  | 'confirmed'
+  /** 確認のあとで、施設がその日の予定を変えた（保護者はまだ変更後を確認していない） */
+  | 'changed'
+
+/**
+ * 出席管理の行に出す、その日の保護者の確認（週の予定のお知らせへの「確認しました」・2026-12-06 スタッフの要望）。
+ * 利用状況の画面の「確認ずみ／変更後まだ」と同じ要約（daySignature）で、その日だけを比べる。
+ *
+ *  - 確認していない児童・まだ知らせていない週・確認したときにその日の予定が無かった児童は入れない
+ *    （保護者が見ていない日を「確認ずみ」にしない）。お休みの日も入れない
+ *  - 利用状況の画面は明日から先しか比べないが、出席管理はふつう当日を開く。当日・過ぎた日も比べる。
+ *    その日の出席の記録で時刻が予定と変わっていると「変更後まだ」になる（予定どおりに確定した日は変わらない）
+ *  - 読めないときは空で返す（出席管理を止めない）
+ */
+export async function loadDayParentConfirmations(
+  childIds: string[],
+  date: string
+): Promise<Record<string, DayParentConfirm>> {
+  const out: Record<string, DayParentConfirm> = {}
+  if (childIds.length === 0) return out
+  const admin = getAdminClient()
+  const weekStart = weekStartOf(date)
+  const [{ notice, error: noticeError }, { rows, error: confirmError }] = await Promise.all([
+    loadNotice(admin, weekStart),
+    loadConfirmations(admin, weekStart, childIds),
+  ])
+  if (noticeError || confirmError) {
+    console.error('出席管理：保護者の確認を読めませんでした', noticeError ?? confirmError)
+    return out
+  }
+  if (!notice) return out
+  // 確認したときに、その日の予定（来る日）があった児童だけ
+  const targets = rows.filter((r) => r.snapshot?.[date] && r.snapshot[date] !== 'absent')
+  if (targets.length === 0) return out
+
+  const { snapshots } = await loadWeekSchedule(admin, targets.map((r) => r.child_id), weekStart)
+  const today = getTodayJST()
+  for (const r of targets) {
+    const confirmedDay = r.snapshot[date]
+    const current = snapshots.get(r.child_id)?.[date]
+    const changed = date > today
+      // 明日から先：利用状況の画面と同じ比べ方
+      ? changedDates({ [date]: confirmedDay }, current === undefined ? {} : { [date]: current }, today).length > 0
+      // 当日・過ぎた日：確認したときに空だった項目（時刻など）を、出席の記録で埋めただけなら変わったとしない
+      : !sameExceptFilled(confirmedDay, current)
+    out[r.child_id] = changed ? 'changed' : 'confirmed'
+  }
+  return out
+}
+
+/**
+ * 当日・過ぎた日の比べ方。確認したときに入っていた項目が、今も同じなら同じ予定とみる
+ * （空だった利用時間・お迎えの時刻を、当日の出席の記録で埋めたのは変更にしない）
+ */
+export function sameExceptFilled(before: string, current: string | undefined): boolean {
+  if (current === undefined) return false
+  if (!before.startsWith('plan|') || !current.startsWith('plan|')) return before === current
+  const now = current.split('|')
+  return before.split('|').every((v, i) => v === '' || v === now[i])
 }
 
 /**
@@ -428,4 +494,72 @@ export async function loadPendingChangeWeeks(fromWeek: string): Promise<PendingC
     if (childNames.length > 0) out.push({ weekStart: week_start, childNames })
   }
   return out
+}
+
+/**
+ * 「送らない」。知らせたあとで変わった予定を、保護者に知らせないことにする。
+ *
+ * まだ知らせていない変更がある児童の、変わった日だけを、知らせたときの記録と
+ * 保護者が確認したときの記録の両方で今の中身に追いつかせる（数え方は loadPendingChangeWeeks と同じ）。
+ * これで右下の確認にも、日曜17時の自動の知らせにも出なくなり、保護者の画面にも
+ * 「変更があります」が出ない。知らせた日時・回数は変えない（知らせていないため）。
+ *
+ * すでに「変更を知らせる」で知らせた日（保護者の確認待ち）は、そのまま残す。
+ * このあとでまた予定を変えれば、その変更はあらためて聞く。
+ */
+export async function skipWeekChanges(weekStart: string): Promise<{ error?: string; skipped: number }> {
+  const admin = getAdminClient()
+  const [{ notice, error: noticeError }, { rows: confirmations, error: confirmError }] = await Promise.all([
+    loadNotice(admin, weekStart),
+    loadConfirmations(admin, weekStart),
+  ])
+  if (isMissingTable(noticeError) || isMissingTable(confirmError)) return { error: 'この機能は準備中です', skipped: 0 }
+  if (noticeError) return { error: noticeError.message, skipped: 0 }
+  if (confirmError) return { error: confirmError.message, skipped: 0 }
+  if (!notice) return { skipped: 0 }
+
+  const children = await loadActiveChildren(admin)
+  const { snapshots } = await loadWeekSchedule(admin, children.map((c) => c.id), weekStart)
+  const confirmByChild = new Map(confirmations.map((c) => [c.child_id, c]))
+  const today = getTodayJST()
+
+  const targets: { childId: string; current: DaySnapshot; dates: string[] }[] = []
+  for (const child of children) {
+    const state = childWeekState({
+      current: snapshots.get(child.id),
+      notified: true,
+      noticeSnapshot: notice.snapshot?.[child.id],
+      confirmSnapshot: confirmByChild.get(child.id)?.snapshot,
+      today,
+    })
+    if (state.status === 'no_plan' || state.changedSinceNotice.length === 0) continue
+    targets.push({ childId: child.id, current: snapshots.get(child.id) ?? {}, dates: state.changedSinceNotice })
+  }
+  if (targets.length === 0) return { skipped: 0 }
+
+  // 先に確認の記録を直す。ここで失敗しても知らせたときの記録は元のままなので、
+  // 右下の確認がもう一度出て、やり直せる
+  for (const t of targets) {
+    const confirmation = confirmByChild.get(t.childId)
+    if (!confirmation) continue
+    const { error } = await admin
+      .from('schedule_week_confirmations')
+      .update({ snapshot: withDatesCaughtUp(confirmation.snapshot, t.current, t.dates) })
+      .eq('child_id', t.childId)
+      .eq('week_start', weekStart)
+    if (error) return { error: error.message, skipped: 0 }
+  }
+
+  // ほかの児童の分は触らない。書く直前に読み直して、重なった書きこみで消さないようにする
+  const { notice: latest, error: latestError } = await loadNotice(admin, weekStart)
+  if (latestError) return { error: latestError.message, skipped: 0 }
+  const snapshot: Record<string, DaySnapshot> = { ...(latest ?? notice).snapshot }
+  for (const t of targets) {
+    snapshot[t.childId] = withDatesCaughtUp(snapshot[t.childId], t.current, t.dates)
+  }
+  const { error } = await admin
+    .from('schedule_week_notices')
+    .update({ snapshot })
+    .eq('week_start', weekStart)
+  return error ? { error: error.message, skipped: 0 } : { skipped: targets.length }
 }

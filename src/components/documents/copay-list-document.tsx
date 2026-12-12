@@ -33,7 +33,7 @@ export function CopayListDocument({ data }: { data: CopayListDocumentData }) {
   return (
     <div
       style={{
-        fontFamily: "var(--font-noto-sans-jp), 'Hiragino Sans', 'Yu Gothic', sans-serif",
+        fontFamily: 'var(--font-sans)',
         fontSize: '9.5pt',
         color: '#000',
         padding: '4px',

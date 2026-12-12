@@ -3,10 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "node scripts/gen-docs-module.mjs",
     "dev": "next dev",
+    "prebuild": "node scripts/gen-docs-module.mjs",
     "build": "next build",
     "start": "next start",
+    "postinstall": "node scripts/gen-docs-module.mjs",
     "lint": "eslint",
+    "verify:kokuhoren-resubmit": "tsx scripts/verify-kokuhoren-resubmit.ts",
     "verify:kokuhoren": "tsx scripts/verify-kokuhoren-csv.ts",
     "verify:service-record": "tsx scripts/verify-service-record-csv.ts",
     "verify:billing": "tsx scripts/verify-billing-categories.ts",
@@ -18,7 +22,26 @@
     "verify:parent-deadline": "tsx scripts/verify-parent-deadline.ts",
     "verify:line-punch": "tsx scripts/verify-line-punch-report.ts",
     "verify:break": "tsx scripts/verify-break-requests.ts",
-    "verify:schedule-week": "tsx scripts/verify-schedule-week-confirm.ts"
+    "verify:schedule-week": "tsx scripts/verify-schedule-week-confirm.ts",
+    "verify:unsaved-label": "tsx scripts/verify-unsaved-label.ts",
+    "verify:approval-premade": "tsx scripts/verify-approval-premade.ts",
+    "verify:attendance-safeguards": "tsx scripts/verify-attendance-safeguards.ts",
+    "verify:easy-switch": "tsx scripts/verify-easy-switch.ts",
+    "verify:planned-transport-time": "tsx scripts/verify-planned-transport-time.ts",
+    "verify:contact-quick": "tsx scripts/verify-contact-quick.ts",
+    "verify:daytime-add": "tsx scripts/verify-daytime-add.ts",
+    "verify:daytime-morning": "tsx scripts/verify-daytime-morning.ts",
+    "verify:unit-order": "tsx scripts/verify-unit-order.ts",
+    "verify:breakdown-order": "tsx scripts/verify-breakdown-order.ts",
+    "verify:absent-limit": "tsx scripts/verify-absent-limit.ts",
+    "verify:result-fax": "tsx scripts/verify-result-fax-targets.ts",
+    "cf:build": "node scripts/cf.mjs build",
+    "cf:preview": "node scripts/cf.mjs preview",
+    "cf:deploy:staging": "node scripts/cf.mjs deploy-staging",
+    "cf:typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts",
+    "dev:staging": "node scripts/dev-staging.mjs",
+    "seed:staging": "node scripts/seed-staging.mjs",
+    "verify:liff-transport-check": "tsx scripts/verify-liff-transport-check.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",
@@ -41,13 +64,15 @@
     "html2canvas-pro": "^2.5.0",
     "jspdf": "^4.2.1",
     "lucide-react": "^0.577.0",
-    "next": "16.4.3",
+    "next": "16.5.1",
     "nodemailer": "^10.5.0",
     "react": "19.2.4",
     "react-dom": "19.2.4",
-    "tailwind-merge": "^3.5.0"
+    "tailwind-merge": "^3.5.0",
+    "worker-mailer": "^1.3.1"
   },
   "devDependencies": {
+    "@opennextjs/cloudflare": "^1.20.17",
     "@tailwindcss/postcss": "^4",
     "@types/encoding-japanese": "^2.2.1",
     "@types/node": "^20",
@@ -55,9 +80,10 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.4.3",
+    "eslint-config-next": "16.5.1",
     "tailwindcss": "^4",
     "tsx": "^4.23.1",
-    "typescript": "^5"
+    "typescript": "^5",
+    "wrangler": "^4.162.0"
   }
 }

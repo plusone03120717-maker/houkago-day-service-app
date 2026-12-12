@@ -2,10 +2,12 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   resolveAssignment,
   assignmentToColumns,
+  hasMorning,
   type ServiceAssignment,
   type ServiceAssignmentType,
 } from '@/lib/parent-contact-service'
 import { getTodayJST } from '@/lib/utils'
+import { MORNING_CLEARED } from '@/lib/daytime-morning'
 import { CANCEL_MARKER_FIELDS, isCancelOnlyOverride, resolveTransportSlot } from '@/lib/schedule-defaults'
 import {
   deriveTransportTimes,
@@ -43,6 +45,9 @@ export type ParentContact = {
   assigned_service_end_time: string | null
   assigned_daytime_start_time: string | null
   assigned_daytime_end_time: string | null
+  /** 承認で決めた朝の日中一時（@/lib/daytime-morning） */
+  assigned_daytime_morning_start_time?: string | null
+  assigned_daytime_morning_end_time?: string | null
   transport_type: 'none' | 'pickup_only' | 'dropoff_only' | 'both'
   /** 保護者が指定した迎えに行く場所・送り届ける場所（@/lib/transport-place） */
   pickup_location_type: 'home' | 'school'
@@ -73,6 +78,7 @@ export const PARENT_CONTACT_COLUMNS =
   'id, child_id, date, status, service_type, service_start_time, service_end_time, ' +
   'assigned_service_start_time, assigned_service_end_time, ' +
   'assigned_daytime_start_time, assigned_daytime_end_time, ' +
+  'assigned_daytime_morning_start_time, assigned_daytime_morning_end_time, ' +
   'transport_type, pickup_location_type, pickup_address_id, ' +
   'dropoff_location_type, dropoff_address_id, ' +
   'applied_at, applied_unit_id, applied_reservation_id, absent_handling, note'
@@ -97,6 +103,7 @@ const ABSENT_CLEARED_FIELDS = {
   daytime_support: false,
   daytime_support_start_time: null,
   daytime_support_end_time: null,
+  ...MORNING_CLEARED,
   daytime_pickup_departure_time: null,
   daytime_pickup_arrival_time: null,
   daytime_dropoff_departure_time: null,
@@ -421,7 +428,12 @@ async function applyAttending(
     contact.transport_type === 'pickup_only' || contact.transport_type === 'both'
   const usesDropoff =
     contact.transport_type === 'dropoff_only' || contact.transport_type === 'both'
-  const starts = [assignment.serviceStartTime, assignment.daytimeStartTime]
+  // 朝の日中一時（放デイの前・@/lib/daytime-morning）がある日は、その開始がいちばん早い。
+  // お迎えは朝の開始に着く形になり、記録の欄は日中一時の欄（resolveTransportSlot）
+  const morning = hasMorning(assignment)
+    ? { start: assignment.morningStartTime!, end: assignment.morningEndTime! }
+    : null
+  const starts = [assignment.serviceStartTime, assignment.daytimeStartTime, morning?.start ?? null]
     .filter((t): t is string => !!t)
     .sort()
   const ends = [assignment.serviceEndTime, assignment.daytimeEndTime]
@@ -524,6 +536,8 @@ async function applyAttending(
     recordedStart && planned && planned === starts[0] ? recordedStart : planned
   const serviceStartTime = shifted(assignment.serviceStartTime)
   const daytimeStartTime = shifted(assignment.daytimeStartTime)
+  const morningStartTime = morning ? shifted(morning.start) : null
+  const morningEndTime = morning?.end ?? null
 
   const derived = deriveTransportTimes({
     serviceStart: recordedStart,
@@ -541,8 +555,9 @@ async function applyAttending(
     daytime_support: useDaytime,
     daytime_support_start_time: daytimeStartTime,
     daytime_support_end_time: assignment.daytimeEndTime,
+    daytime_morning_start_time: morningStartTime,
   }
-  const pickupSlot = resolveTransportSlot('pickup', slotSource)
+  let pickupSlot = resolveTransportSlot('pickup', slotSource)
   const dropoffSlot = resolveTransportSlot('dropoff', slotSource)
 
   /** 送迎の時刻を、記録先の欄に合わせた列名で組み立てる */
@@ -586,6 +601,7 @@ async function applyAttending(
     .select(
       'id, status, pickup_type, basic_service, service_start_time, service_end_time, ' +
       'daytime_support, daytime_support_start_time, daytime_support_end_time, ' +
+      'daytime_morning_start_time, daytime_morning_end_time, ' +
       [...TRANSPORT_COLUMNS, ...STAFF_COLUMNS].join(', ')
     )
     .eq('child_id', contact.child_id)
@@ -612,8 +628,15 @@ async function applyAttending(
       daytime_support: boolean
       daytime_support_start_time: string | null
       daytime_support_end_time: string | null
+      daytime_morning_start_time: string | null
+      daytime_morning_end_time: string | null
     } & Record<(typeof TRANSPORT_COLUMNS)[number] | (typeof STAFF_COLUMNS)[number], string | null>
     const patch: Record<string, unknown> = {}
+    // 控えからの再現（assigned=false）では、スタッフが出席管理で足した朝の分を残す（下の「朝の日中一時」）。
+    // そのときお迎えは日中一時の欄のまま。放デイの欄へ戻すと、朝の分と送迎の欄が食い違う
+    if (!morning && !assigned && useBasic && useDaytime && row.daytime_morning_start_time && row.daytime_morning_end_time) {
+      pickupSlot = resolveTransportSlot('pickup', { ...slotSource, daytime_morning_start_time: row.daytime_morning_start_time })
+    }
     if (row.basic_service !== useBasic) patch.basic_service = useBasic
     if (row.daytime_support !== useDaytime) patch.daytime_support = useDaytime
 
@@ -657,6 +680,25 @@ async function applyAttending(
     } else if (row.daytime_support_start_time || row.daytime_support_end_time) {
       patch.daytime_support_start_time = null
       patch.daytime_support_end_time = null
+    }
+
+    // 朝の日中一時。両方の日で朝の分を決めたときだけ入れ、それ以外は消す（今までの日中一時と同じ扱い）
+    if (isRecorded) {
+      // 同上
+    } else if (morning) {
+      if (fill(row.daytime_morning_start_time, morningStartTime)) {
+        patch.daytime_morning_start_time = morningStartTime
+      }
+      if (fill(row.daytime_morning_end_time, morningEndTime)) {
+        patch.daytime_morning_end_time = morningEndTime
+      }
+    } else if (assigned && (row.daytime_morning_start_time || row.daytime_morning_end_time)) {
+      // 承認画面で朝の分を外して承認したときだけ消す。控えからの再現（assigned=false）では、
+      // スタッフが出席管理で足した朝の分を消さない
+      Object.assign(patch, MORNING_CLEARED)
+    } else if (!(useBasic && useDaytime) && (row.daytime_morning_start_time || row.daytime_morning_end_time)) {
+      // 両方の日でなくなったら、朝の分は残せない
+      Object.assign(patch, MORNING_CLEARED)
     }
 
     // 送迎の時刻。前倒しで出席を付けてあるだけの日（まだ来ていない日）には入れる
@@ -735,6 +777,8 @@ async function applyAttending(
       daytime_support: useDaytime,
       daytime_support_start_time: useDaytime ? daytimeStartTime : null,
       daytime_support_end_time: useDaytime ? assignment.daytimeEndTime : null,
+      daytime_morning_start_time: morningStartTime,
+      daytime_morning_end_time: morningEndTime,
       ...transportColumns(),
       created_by: staffUserId,
     })

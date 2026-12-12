@@ -10,6 +10,7 @@
 import { readFileSync } from 'node:fs'
 import { createClient } from '@supabase/supabase-js'
 import { monthStartNotice, previousYearMonthJST, runMonthStartBilling } from '../src/lib/billing/month-start'
+import { PRODUCTION_APP_URL } from '../src/lib/production-url'
 
 function loadEnv(path: string) {
   for (const line of readFileSync(path, 'utf8').split(/\r?\n/)) {
@@ -49,7 +50,7 @@ async function main() {
   console.log('\n送り先:', error ? `（読めませんでした: ${error.message}）` : (staff ?? []).map((s) => `${s.name}${s.line_user_id ? '' : '（LINE 未連携）'}`).join('、') || '（未設定）')
 
   console.log('\n----- LINE の本文 -----')
-  console.log(monthStartNotice(report, process.env.NEXT_PUBLIC_APP_URL || 'https://houkago-day-service-app-kotti.vercel.app'))
+  console.log(monthStartNotice(report, process.env.NEXT_PUBLIC_APP_URL || PRODUCTION_APP_URL))
 }
 
 main().catch((e) => {

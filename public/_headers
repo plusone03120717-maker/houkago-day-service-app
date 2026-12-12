@@ -1,0 +1,9 @@
+# Cloudflare Workers の静的ファイル（/_next/static・アイコン・manifest.json）にも、
+# 画面と同じセキュリティ用のヘッダーを付ける（next.config.ts の headers() は Worker を通る応答にだけ付く）。
+# Vercel ではこのファイルは使われない。
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  X-XSS-Protection: 1; mode=block
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=()

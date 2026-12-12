@@ -20,6 +20,11 @@ import {
 } from './day-computation'
 import { isDefaultParticipationChild, participatedNamesByAttendance, type ActivityParticipationRow } from './default-activities'
 import { loadManagedCopays } from '@/lib/kokuhoren/upper-limit-targets'
+import {
+  daytimeBillableMinutes,
+  morningSegmentOf,
+  segmentMinutes,
+} from '@/lib/daytime-morning'
 
 type SupabaseLike = Awaited<ReturnType<typeof createClient>>
 
@@ -41,8 +46,18 @@ export type InvoiceLine = {
 
 export type DaytimeDay = {
   date: string
+  /** いつもの（放デイのあとの）日中一時の開始・終了 */
   startTime: string | null
   endTime: string | null
+  /**
+   * 朝の日中一時（放デイの前にもう1回使った分・@/lib/daytime-morning）。ない日は省略か null。
+   * 発行済みの請求書の控え（スナップショット）には無いので、省略できる形にしてある
+   */
+  morningStartTime?: string | null
+  morningEndTime?: string | null
+  /** 1日に2回使った日か（朝の分がある日）。請求書・明細で目印を付ける */
+  twoSegments?: boolean
+  /** その日の日中一時の合計の分（2回の日は朝＋あと） */
   minutes: number
   /** 1=2時間未満 2=2〜4時間 3=4〜6時間 4=6〜8時間 5=8時間以上 / null=時刻未入力 */
   timeCategory: 1 | 2 | 3 | 4 | 5 | null
@@ -203,6 +218,7 @@ export async function buildMonthInvoices(
       'id, child_id, date, status, check_in_time, check_out_time, service_start_time, service_end_time,' +
       ' pickup_arrival_time, dropoff_arrival_time, daytime_support,' +
       ' daytime_support_start_time, daytime_support_end_time,' +
+      ' daytime_morning_start_time, daytime_morning_end_time, basic_service,' +
       ' daytime_pickup_arrival_time, daytime_dropoff_arrival_time,' +
       ' children (id, name, service_type)',
     )
@@ -215,6 +231,9 @@ export async function buildMonthInvoices(
       child_id: string
       daytime_support_start_time: string | null
       daytime_support_end_time: string | null
+      daytime_morning_start_time: string | null
+      daytime_morning_end_time: string | null
+      basic_service: boolean | null
       children: { id: string; name: string; service_type: string | null } | null
     }
   >
@@ -438,9 +457,21 @@ export async function buildMonthInvoices(
 
       const s = att.daytime_support_start_time
       const e = att.daytime_support_end_time
-      const minutes = s && e ? Math.max(0, timeToMinutes(e) - timeToMinutes(s)) : 0
-      const timeCategory = daytimeTimeCategory(minutes)
-      const unitCount = timeCategory && daytimeCategory ? (rateMap.get(`${timeCategory}-${daytimeCategory}`) ?? 0) : 0
+      const eveningMinutes = s && e ? Math.max(0, timeToMinutes(e) - timeToMinutes(s)) : 0
+      // 朝の日中一時（放デイの前にもう1回）がある日は、2回分をどう数えるかを
+      // TWO_SEGMENT_DAYTIME_BILLING で決める（いまは合計の時間で1日分・@/lib/daytime-morning）
+      const morning = morningSegmentOf(att)
+      const parts = daytimeBillableMinutes(
+        morning ? [segmentMinutes(morning.start, morning.end), eveningMinutes] : [eveningMinutes],
+      )
+      const minutes = parts.reduce((a, b) => a + b, 0)
+      // 時間区分は、1日分で数える日はその分で、別々に数える日は時間の長い方で表に出す（単位は下で足す）
+      const timeCategory = daytimeTimeCategory(Math.max(...parts))
+      const unitOf = (m: number) => {
+        const c = daytimeTimeCategory(m)
+        return c && daytimeCategory ? (rateMap.get(`${c}-${daytimeCategory}`) ?? 0) : 0
+      }
+      const unitCount = parts.reduce((sum, m) => sum + unitOf(m), 0)
       if (timeCategory === null) missingDaytimeTime.push(att.date)
       daytimeUnits += unitCount
 
@@ -465,6 +496,9 @@ export async function buildMonthInvoices(
         date: att.date,
         startTime: s?.slice(0, 5) ?? null,
         endTime: e?.slice(0, 5) ?? null,
+        morningStartTime: morning?.start ?? null,
+        morningEndTime: morning?.end ?? null,
+        twoSegments: !!morning,
         minutes,
         timeCategory,
         unitCount,

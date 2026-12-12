@@ -9,6 +9,7 @@ import { defaultSwitchTime, loadHolidayChecker, switchTimeFor } from '@/lib/dayt
 import {
   attendanceToAssignment,
   defaultAssignment,
+  isPremadeFromPlan,
   ENGLISH_UNIT_NAME,
   type AttendanceAssignmentSource,
   type ServiceAssignment,
@@ -18,6 +19,7 @@ import { loadTransportPlaces, loadFacilitySchedule } from '@/lib/parent-usage-co
 import { resolveUnitIds, type AbsentHandling } from '@/lib/parent-contact-schedule'
 import type { LocationType } from '@/lib/transport-place'
 import { getStaffAccess } from '@/lib/require-admin'
+import { fetchScheduleDefaults } from '@/lib/schedule-defaults'
 
 export default async function ParentContactsPage() {
   const supabase = await createClient()
@@ -26,7 +28,7 @@ export default async function ParentContactsPage() {
   const { data: unconfirmedRaw } = await supabase
     .from('parent_attendance_contacts')
     .select(
-      'id, child_id, date, status, service_type, service_start_time, service_end_time, assigned_service_start_time, assigned_service_end_time, assigned_daytime_start_time, assigned_daytime_end_time, transport_type, pickup_location_type, pickup_address_id, dropoff_location_type, dropoff_address_id, note, reported_at, is_new, approval_status, applied_at, absent_handling, children (id, name)'
+      'id, child_id, date, status, service_type, service_start_time, service_end_time, assigned_service_start_time, assigned_service_end_time, assigned_daytime_start_time, assigned_daytime_end_time, assigned_daytime_morning_start_time, assigned_daytime_morning_end_time, transport_type, pickup_location_type, pickup_address_id, dropoff_location_type, dropoff_address_id, note, reported_at, is_new, approval_status, applied_at, absent_handling, children (id, name)'
     )
     .eq('is_new', true)
     .order('date', { ascending: true })
@@ -44,6 +46,8 @@ export default async function ParentContactsPage() {
     assigned_service_end_time: string | null
     assigned_daytime_start_time: string | null
     assigned_daytime_end_time: string | null
+    assigned_daytime_morning_start_time: string | null
+    assigned_daytime_morning_end_time: string | null
     transport_type: 'none' | 'pickup_only' | 'dropoff_only' | 'both'
     pickup_location_type: LocationType
     pickup_address_id: string | null
@@ -69,22 +73,37 @@ export default async function ParentContactsPage() {
     ? await supabase
         .from('daily_attendance')
         .select(
-          'child_id, date, basic_service, service_start_time, service_end_time, daytime_support, daytime_support_start_time, daytime_support_end_time'
+          'child_id, unit_id, date, basic_service, service_start_time, service_end_time, daytime_support, daytime_support_start_time, daytime_support_end_time, daytime_morning_start_time, daytime_morning_end_time'
         )
         .in('child_id', childIds)
         .in('date', days)
     : { data: [] }
 
-  type AttendanceRow = AttendanceAssignmentSource & { child_id: string; date: string }
+  type AttendanceRow = AttendanceAssignmentSource & { child_id: string; unit_id: string; date: string }
   const byChildDate = new Map<string, AttendanceRow>()
   for (const row of (attendanceRaw ?? []) as unknown as AttendanceRow[]) {
     byChildDate.set(`${row.child_id}|${row.date}`, row)
   }
 
+  // いつもの予定から決まる時間（ユニット×日ごと）。記録がいつもの予定と同じ＝前もって
+  // 作られただけの記録なら、初期値に使わず保護者の希望を出す（isPremadeFromPlan）
+  const unitDays = [...new Set([...byChildDate.values()].map((r) => `${r.unit_id}|${r.date}`))]
+  const plannedByUnitDay = new Map(
+    await Promise.all(
+      unitDays.map(async (key) => {
+        const [unitId, date] = key.split('|')
+        return [key, await fetchScheduleDefaults(supabase, unitId, date)] as const
+      })
+    )
+  )
+
   const initialAssignments: Record<string, ServiceAssignment> = {}
   for (const c of unconfirmedContacts) {
-    const fromPlan = attendanceToAssignment(byChildDate.get(`${c.child_id}|${c.date}`))
-    if (fromPlan) initialAssignments[c.id] = fromPlan
+    const att = byChildDate.get(`${c.child_id}|${c.date}`)
+    const planned = att ? plannedByUnitDay.get(`${att.unit_id}|${att.date}`)?.[c.child_id] : undefined
+    if (isPremadeFromPlan(att, planned)) continue
+    const fromRecord = attendanceToAssignment(att)
+    if (fromRecord) initialAssignments[c.id] = fromRecord
   }
 
   // 保護者が指定した行き先・帰り先を名前で出すための選択肢
@@ -148,14 +167,21 @@ export default async function ParentContactsPage() {
   const { data: childUnitsRaw } = childIds.length > 0
     ? await supabase
         .from('children_units')
-        .select('child_id, unit_id, units (name)')
+        .select('child_id, unit_id, units (name, service_type)')
         .in('child_id', childIds)
     : { data: [] }
   const childUnits = (childUnitsRaw ?? []) as unknown as {
     child_id: string
     unit_id: string
-    units: { name: string } | null
+    units: { name: string; service_type: string } | null
   }[]
+
+  // 児発の教室だけに所属する児童は、区分のボタンを「放デイ」ではなく「児発」と出す。
+  // 予定は児発の教室に入り、請求も児発で立つので、名前だけを合わせる
+  const jihatsuChildIds = [...new Set(childUnits.map((r) => r.child_id))].filter((id) => {
+    const types = childUnits.filter((r) => r.child_id === id).map((r) => r.units?.service_type)
+    return types.includes('development_support') && !types.includes('afterschool')
+  })
   const englishChoices: Record<string, EnglishUnitChoice> = {}
   for (const row of childUnits) {
     if (row.units?.name !== ENGLISH_UNIT_NAME) continue
@@ -213,6 +239,7 @@ export default async function ParentContactsPage() {
       transportPlaces={transportPlaces}
       currentPlans={currentPlans}
       englishChoices={englishChoices}
+      jihatsuChildIds={jihatsuChildIds}
       canEdit={canEdit}
       unappliedContacts={unappliedContacts}
       switchTimes={switchTimes}

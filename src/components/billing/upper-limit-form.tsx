@@ -45,6 +45,11 @@ export type UpperLimitFormChild = {
   } | null
   /** 月初の FAX チェックが読み取った FAX（下書き）。まだ保存していなければ入力欄へ先に入れる */
   faxDraft: FaxDraft | null
+  /**
+   * この子の「上限管理一覧表」を、この月に jFax で送ったか（送信に成功した記録があるか）。
+   * 送ったあとだけ「結果待ち」にし、まだなら「FAX 未送信」と出す（2026-12-03 スタッフの要望）
+   */
+  copayListSent?: boolean
 }
 
 const RESULT_OPTIONS: Array<{ value: '1' | '2' | '3'; label: string; short: string }> = [
@@ -390,9 +395,24 @@ export function UpperLimitForm({
               <span className="text-[11px] px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">
                 FAX 読み取り済み・未確定
               </span>
+            ) : isSelfManaged ? (
+              <span className="text-[11px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
+                未入力
+              </span>
+            ) : child.copayListSent ? (
+              <span className="text-[11px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
+                結果待ち
+              </span>
+            ) : child.copayListSent === false && !child.isSelf ? (
+              <span
+                className="text-[11px] px-1.5 py-0.5 rounded bg-gray-50 text-gray-500 border border-gray-200"
+                title="上限管理一覧表を jFax で送ると「結果待ち」に変わります"
+              >
+                FAX 未送信
+              </span>
             ) : (
               <span className="text-[11px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
-                {isSelfManaged ? '未入力' : '結果待ち'}
+                未入力
               </span>
             )}
           </div>

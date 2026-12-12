@@ -11,6 +11,8 @@ export type BillingChildRow = {
   name_kana: string | null
   upperLimitManager: string | null
   detail: { id: string; is_confirmed: boolean } | null
+  /** この月に出席・欠席・予定の記録があるか（ないうえに請求明細もない児童は、たたんだ欄に入れる） */
+  hasUsage: boolean
 }
 
 /**
@@ -31,8 +33,13 @@ export function BillingChildrenUnitList({
   rows: BillingChildRow[]
 }) {
   const [selected, setSelected] = useState<string[]>([])
+  const [showIdle, setShowIdle] = useState(false)
   const effYearMonth = `${yearMonth.slice(0, 4)}-${yearMonth.slice(4, 6)}`
-  const allSelected = selected.length > 0 && selected.length === rows.length
+  // この月に記録も請求明細もない児童（利用をやめた子など）は下にたたむ（ボタンでいつでも開ける）
+  const usedRows = rows.filter((r) => r.hasUsage || r.detail)
+  const idleRows = rows.filter((r) => !r.hasUsage && !r.detail)
+  const visibleRows = showIdle ? [...usedRows, ...idleRows] : usedRows
+  const allSelected = selected.length > 0 && visibleRows.every((r) => selected.includes(r.id))
   const toggle = (id: string) =>
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
 
@@ -64,7 +71,8 @@ export function BillingChildrenUnitList({
           <input
             type="checkbox"
             checked={allSelected}
-            onChange={() => setSelected(allSelected ? [] : rows.map((r) => r.id))}
+            onChange={() => setSelected(allSelected ? [] : visibleRows.map((r) => r.id))}
+            disabled={visibleRows.length === 0}
             className="h-4 w-4 accent-indigo-600"
           />
           {selected.length > 0 ? `${selected.length}名を選択中` : 'まとめて確認する児童を選ぶ'}
@@ -111,7 +119,7 @@ export function BillingChildrenUnitList({
         )}
       </div>
       <div className="divide-y divide-gray-100">
-        {rows.map((child) => {
+        {visibleRows.map((child) => {
           const href = `/billing/child/${child.id}?month=${effYearMonth}&unit=${unitId}`
           return (
             <div key={child.id} className="flex items-center justify-between px-4 py-3 hover:bg-gray-50 transition-colors">
@@ -148,6 +156,21 @@ export function BillingChildrenUnitList({
           )
         })}
       </div>
+      {idleRows.length > 0 && (
+        <button
+          type="button"
+          onClick={() => {
+            // たたむときは、隠れる児童の選択も外す（見えない児童をまとめて開かないように）
+            if (showIdle) setSelected((prev) => prev.filter((id) => !idleRows.some((r) => r.id === id)))
+            setShowIdle(!showIdle)
+          }}
+          className="w-full border-t border-gray-100 px-4 py-2.5 text-left text-xs text-gray-500 hover:bg-gray-50"
+        >
+          {showIdle
+            ? `この月の出席・欠席の記録がない児童 ${idleRows.length}名をたたむ ▲`
+            : `この月の出席・欠席の記録がない児童 ${idleRows.length}名を表示 ▼`}
+        </button>
+      )}
     </>
   )
 }

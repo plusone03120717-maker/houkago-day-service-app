@@ -6,8 +6,10 @@ import { Button } from '@/components/ui/button'
 import { addMinutes, TRANSPORT_TRAVEL_MINUTES } from '@/lib/transport-timing'
 import { resolveTransportSlot } from '@/lib/schedule-defaults'
 import { SWITCH_TIME_HOLIDAY, SWITCH_TIME_SCHOOL_DAY, switchTimeFor } from '@/lib/daytime-switch'
+import { morningSegmentError } from '@/lib/daytime-morning'
 import {
   fmtTime,
+  hasMorningFields,
   type ScheduleDefaults,
   type StaffMember,
   type TransportFields,
@@ -30,6 +32,9 @@ import {
  *    日中一時が先の日（記録の時刻がそうなっている日）は、順番を逆にして読み書きする。
  *    どちらの欄に書くかは送迎管理と同じ resolveTransportSlot で決める（不具合 B）
  *  - 日中一時だけの日は放デイの時刻と送迎を消す（使わない側の時刻が残ると、放デイの基本報酬が立つため）
+ *  - 朝の日中一時（放デイの前にもう1回・@/lib/daytime-morning）がある日は、
+ *    「朝の日中一時 → 放デイ → 日中一時」。お迎えは朝の日中一時の始まり（日中一時の欄）、
+ *    朝の終わり・放デイの開始は記録のまま残す。朝の時刻を変えるのは「くわしく直す」から
  */
 
 export type DayKind = 'hd' | 'ni' | 'both'
@@ -50,6 +55,12 @@ export type EasyState = {
   dropoffTime: string
   dropoffDriverId: string
   dropoffVehicleId: string
+  /**
+   * お迎え・帰りがない日に使う、その日の開始・終了（入力を始めたときの記録から読む）。
+   * 切りかえの時刻を打ちかえても動かないように、ここに持っておく（11/25）。空なら記録の欄から求める
+   */
+  dayStart?: string
+  dayEnd?: string
 }
 
 /** 両方の日の切りかえの既定（学校のある日）。休みの日は呼ぶ側が 16:00 を渡す */
@@ -97,6 +108,7 @@ function slotOf(direction: 'pickup' | 'dropoff', f: TransportFields): 'basic' | 
     service_end_time: f.serviceEndTime || null,
     daytime_support_start_time: f.daytimeSupportStartTime || null,
     daytime_support_end_time: f.daytimeSupportEndTime || null,
+    daytime_morning_start_time: hasMorningFields(f) ? f.daytimeMorningStartTime || null : null,
   }) === 'daytime' ? 'daytime' : 'basic'
 }
 
@@ -138,14 +150,35 @@ export function easyFromFields(f: TransportFields, defaultSwitch: string = DEFAU
     dropoffTime: dDep,
     dropoffDriverId: dDrv,
     dropoffVehicleId: dVeh,
+    ...dayRangeOfFields(f),
   }
 }
 
-/** その日の利用時間（開始・終了）。お迎え・帰りがない日は今の値・予定の値を使う */
-function rangeOf(s: EasyState, base: TransportFields, fallbackEnd: string): { start: string; end: string } {
-  const currentStart =
-    base.basicService ? base.serviceStartTime : base.daytimeSupportStartTime || base.serviceStartTime
-  const currentEnd = base.daytimeSupport ? base.daytimeSupportEndTime || base.serviceEndTime : base.serviceEndTime
+/**
+ * 記録の欄から、その日の開始・終了を求める。
+ * 使っている区分の開始のうち早いほう・終了のうち遅いほう（日中一時が先の日も放デイが先の日も同じ）。
+ * 使っていない区分の欄に古い時刻が残っていても見ない。
+ */
+export function dayRangeOfFields(f: TransportFields): { dayStart: string; dayEnd: string } {
+  const starts = [
+    f.basicService ? f.serviceStartTime : '',
+    f.daytimeSupport ? f.daytimeSupportStartTime : '',
+    hasMorningFields(f) ? f.daytimeMorningStartTime : '',
+  ].filter((t) => !!t)
+  const ends = [f.basicService ? f.serviceEndTime : '', f.daytimeSupport ? f.daytimeSupportEndTime : ''].filter((t) => !!t)
+  return {
+    dayStart: starts.length ? starts.reduce((a, b) => (a < b ? a : b)) : f.daytimeSupportStartTime || f.serviceStartTime,
+    dayEnd: ends.length ? ends.reduce((a, b) => (a > b ? a : b)) : f.serviceEndTime,
+  }
+}
+
+/** その日の利用時間（開始・終了）。お迎え・帰りがない日は、入力を始めたときの開始・終了を使う */
+export function rangeOf(s: EasyState, base: TransportFields, fallbackEnd: string): { start: string; end: string } {
+  // 以前は毎回いまの欄から読み直していたため、日中一時が先の日にお迎えがないと、切りかえの時刻を
+  // 打ちかえるたびに開始が切りかえの時刻に引っぱられ、「日中一時 10:00〜10:00」になって保存できなかった（11/25）
+  const fromBase = dayRangeOfFields(base)
+  const currentStart = s.dayStart || fromBase.dayStart
+  const currentEnd = s.dayEnd || fromBase.dayEnd
   const start = !s.noPickup && s.pickupTime ? addMinutes(s.pickupTime, TRANSPORT_TRAVEL_MINUTES) : currentStart
   const end = !s.noDropoff && s.dropoffTime ? s.dropoffTime : currentEnd || fallbackEnd
   return { start, end }
@@ -164,7 +197,9 @@ export function fieldsFromEasy(s: EasyState, base: TransportFields, fallbackEnd:
 
   // お迎えは最初に使うサービスの欄、帰りは最後に使うサービスの欄
   const niFirst = s.kind === 'both' && s.order === 'ni_first'
-  const pickupInDaytime = s.kind === 'ni' || niFirst
+  // 朝の日中一時を残すのは、放デイ → 日中一時の形の両方の日だけ。ほかの形にしたら消す
+  const morning = s.kind === 'both' && !niFirst && hasMorningFields(base)
+  const pickupInDaytime = s.kind === 'ni' || niFirst || morning
   const dropoffInDaytime = s.kind === 'ni' || (s.kind === 'both' && !niFirst)
   const basicPickup = pickupInDaytime ? none : pickup
   const basicDropoff = dropoffInDaytime ? none : dropoff
@@ -172,7 +207,9 @@ export function fieldsFromEasy(s: EasyState, base: TransportFields, fallbackEnd:
   const dayDropoff = dropoffInDaytime ? dropoff : none
 
   // 時間の切り分け。両方の日は順番で「開始〜切りかえ」「切りかえ〜終了」を入れかえる
-  const hdRange = s.kind === 'ni' ? ['', ''] : s.kind === 'hd' ? [start, end] : niFirst ? [s.switchTime, end] : [start, s.switchTime]
+  // 朝の日中一時がある日は、お迎えから決まる開始を朝の開始にし、放デイの開始は記録のまま
+  const hdRange = s.kind === 'ni' ? ['', ''] : s.kind === 'hd' ? [start, end] : niFirst ? [s.switchTime, end]
+    : morning ? [base.serviceStartTime || base.daytimeMorningEndTime, s.switchTime] : [start, s.switchTime]
   const niRange = s.kind === 'hd' ? ['', ''] : s.kind === 'ni' ? [start, end] : niFirst ? [start, s.switchTime] : [s.switchTime, end]
 
   return {
@@ -199,6 +236,8 @@ export function fieldsFromEasy(s: EasyState, base: TransportFields, fallbackEnd:
     daytimeDropoffArrivalTime: dayDropoff.arr,
     daytimeDropoffDriverId: dayDropoff.drv,
     daytimeDropoffVehicleId: dayDropoff.veh,
+    daytimeMorningStartTime: morning ? start : '',
+    daytimeMorningEndTime: morning ? base.daytimeMorningEndTime : '',
   }
 }
 
@@ -228,6 +267,9 @@ export function easyError(s: EasyState, f: TransportFields): string | null {
         : '帰りの時刻が、利用の開始より前になっています'
     }
     if (d < 30) return `${label}の利用時間が30分未満です。時刻を確かめてください`
+  }
+  if (hasMorningFields(f)) {
+    return morningSegmentError(f.daytimeMorningStartTime, f.daytimeMorningEndTime, f.serviceStartTime, f.daytimeSupportStartTime)
   }
   return null
 }
@@ -361,6 +403,10 @@ export function EasyAttendancePanel({
     const d = minutesBetween(f.serviceStartTime, f.serviceEndTime)
     lines.push(`放課後デイ ${f.serviceStartTime || '—'}〜${f.serviceEndTime || '—'}${d && d > 0 ? `（${durationText(d)}）` : ''}`)
   }
+  if (hasMorningFields(f)) {
+    const d = minutesBetween(f.daytimeMorningStartTime, f.daytimeMorningEndTime)
+    lines.unshift(`朝の日中一時 ${f.daytimeMorningStartTime || '—'}〜${f.daytimeMorningEndTime || '—'}${d && d > 0 ? `（${durationText(d)}）` : ''}`)
+  }
   if (s.kind !== 'hd') {
     const d = minutesBetween(f.daytimeSupportStartTime, f.daytimeSupportEndTime)
     lines.push(`日中一時 ${f.daytimeSupportStartTime || '—'}〜${f.daytimeSupportEndTime || '—'}${d && d > 0 ? `（${durationText(d)}）` : ''}`)
@@ -451,9 +497,12 @@ export function EasyAttendancePanel({
       <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5 text-sm" data-testid="easy-summary">
         <div className="text-xs text-gray-400 mb-1">この内容で記録されます</div>
         {lines.map((l) => <div key={l} className="font-medium text-gray-800">{l}</div>)}
+        {hasMorningFields(f) && (
+          <div className="text-xs text-purple-700 mt-0.5">朝の日中一時の始まりはお迎えから決まります。終わりを変えるときは「くわしく直す」から</div>
+        )}
         <div className="text-gray-600 text-xs mt-1">{pickupText}　{dropoffText}</div>
         <div className="text-gray-500 text-xs mt-0.5">
-          送迎加算 {transportCount}回（{s.kind === 'ni' ? '日中一時の請求' : s.kind === 'both' ? (s.order === 'ni_first' ? 'お迎え＝日中一時・帰り＝放デイ' : 'お迎え＝放デイ・帰り＝日中一時') : '国保連の請求'}）
+          送迎加算 {transportCount}回（{s.kind === 'ni' || hasMorningFields(f) ? '日中一時の請求' : s.kind === 'both' ? (s.order === 'ni_first' ? 'お迎え＝日中一時・帰り＝放デイ' : 'お迎え＝放デイ・帰り＝日中一時') : '国保連の請求'}）
         </div>
       </div>
       {error && <p className="text-xs font-medium text-red-600" role="alert">{error}</p>}

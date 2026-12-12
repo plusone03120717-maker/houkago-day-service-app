@@ -5,6 +5,7 @@ import type { ChildBillingInput } from './build'
 import { findDaytimeOnlyChildren } from './daytime-only'
 import type { BillingScope } from './scope'
 import type { UpperLimitChild, UpperLimitOfficeLine } from './upper-limit'
+import { statementLines } from '@/lib/billing/breakdown-order'
 
 type SupabaseLike = Awaited<ReturnType<typeof createClient>>
 
@@ -108,10 +109,11 @@ export async function loadBillingChildren(
       totalUnits: d.total_units,
       serviceCode: d.service_code ?? '',
       // 再集計で作られたサービスコード別内訳があれば明細情報レコードにそのまま出力する
-      breakdown: (d.service_breakdown ?? [])
-        .filter((l) => l.code != null && l.units > 0)
+      // 並びは基本報酬が先頭、あとはサービスコードの順（12/4 より前に保存した明細も並べ直す）
+      // 減算の行（マイナス）も出す。外すと合計が給付単位数と合わなくなる
+      breakdown: statementLines(d.service_breakdown ?? [], d.service_code)
         .map((l) => ({
-          code: l.code as string, name: l.name, unitCount: l.unitCount, count: l.count, units: l.units,
+          code: l.code, name: l.name, unitCount: l.unitCount, count: l.count, units: l.units,
         })),
       decisionServiceCode: cert?.decision_service_code ?? '',
       contractDays: cert?.contract_amount ?? cert?.max_days_per_month ?? 0,

@@ -257,7 +257,7 @@ export function SupportPlanDocument({
 
       {/* ─── 帳票本体 ────────────────────────────────────────────── */}
       <div style={{
-        fontFamily: "var(--font-noto-sans-jp), 'Hiragino Sans', 'Yu Gothic', sans-serif",
+        fontFamily: 'var(--font-sans)',
         fontSize: `${fontSize}pt`,
         color: '#000',
       }}>

@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { after, NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { verifyLineAccessToken } from '@/lib/line/verify-id-token'
 import { findStaffByLineUserId } from '@/lib/line/liff-staff'
@@ -6,8 +6,9 @@ import { logStaffView } from '@/lib/line/log-staff-view'
 import { loadLiffTransport } from '@/lib/liff-transport'
 
 /**
- * スタッフ LINE の「全体」タブ：その日の送迎管理（全ユニットまとめて）を閲覧だけする。
- * 中身の組み立ては @/lib/liff-transport（便ごとの一覧と、送迎なしの子）。
+ * スタッフ LINE の「全体」「自分」タブの送迎：その日の送迎管理（全ユニットまとめて）。
+ * 中身の組み立ては @/lib/liff-transport（便ごとの一覧と、送迎なしの子、チェックの状態）。
+ * ボタンの書き込みは /api/liff/staff/transport/check。
  */
 
 const adminClient = createClient(
@@ -33,10 +34,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'スタッフが見つかりません' }, { status: 404 })
     }
 
-    await logStaffView(adminClient, staff.staffMemberId, 'staff-transport', date)
+    // アクセスログの記録で応答を待たせない（レスポンス返却後に非同期で書き込む）
+    after(() => logStaffView(adminClient, staff.staffMemberId, 'staff-transport', date))
 
-    const { trips, noTransport } = await loadLiffTransport(adminClient, staff.staffMemberId, date)
-    return NextResponse.json({ date, trips, noTransport })
+    const data = await loadLiffTransport(adminClient, staff.staffMemberId, date)
+    return NextResponse.json({ date, ...data })
   } catch (err) {
     console.error('[liff/staff/transport]', err)
     return NextResponse.json({ error: 'サーバーエラー' }, { status: 500 })

@@ -33,6 +33,7 @@ yarn-error.log*
 # env files
 .env
 .env.local
+.env.staging
 .env.development.local
 .env.test.local
 .env.production.local
@@ -62,3 +63,17 @@ build/
 .cache/
 coverage/
 kokuhoren-forms-preview.html
+
+# Cloudflare（OpenNext）
+/src/generated/
+/.open-next/
+/.wrangler/
+.dev.vars*
+# 試験・本番の値を入れたファイル（Cloudflare に入れる元）は Git に入れない
+.env.staging
+.env.production
+.env*.local
+
+.env.vercel-production
+# 本番（Cloudflare）の値。Next.js が自動で読まない名前にしてある
+.env.cloudflare-production

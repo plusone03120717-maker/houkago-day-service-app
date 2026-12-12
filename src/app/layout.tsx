@@ -1,12 +1,5 @@
 import type { Metadata, Viewport } from 'next'
-import { Noto_Sans_JP } from 'next/font/google'
 import './globals.css'
-
-const notoSansJP = Noto_Sans_JP({
-  variable: '--font-noto-sans-jp',
-  subsets: ['latin'],
-  weight: ['400', '500', '700'],
-})
 
 export const metadata: Metadata = {
   title: '放デイ管理アプリ',
@@ -32,7 +25,7 @@ export default function RootLayout({
   children: React.ReactNode
 }) {
   return (
-    <html lang="ja" className={`${notoSansJP.variable} h-full`}>
+    <html lang="ja" className="h-full">
       <body className="h-full font-sans antialiased">{children}</body>
     </html>
   )

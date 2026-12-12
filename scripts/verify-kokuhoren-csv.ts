@@ -270,6 +270,21 @@ if (goroBasic[11] !== '4600') {
 } else {
   pass.push('無償化対象でも利用者負担上限月額①は受給者証どおり')
 }
+// 無償化対象は集計情報の利用者負担額②が0（1割相当額はそのまま）。
+// 2026年10月分で、②に1割相当額を入れて EN29（無償化対象区分と不一致）・EN04（上限月額調整と不一致）の返戻になった
+const goroTotal = rec('K122', '04').find((f) => f[5] === '1942330395')!
+if (goroTotal[13] === '0' || goroTotal[14] !== '0' || goroTotal[15] !== '0') {
+  fail.push(`無償化対象の集計情報: 1割相当額 ${goroTotal[13]}・利用者負担額② ${goroTotal[14]}・上限月額調整 ${goroTotal[15]}（期待値 1割>0・0・0）`)
+} else {
+  pass.push('無償化対象は利用者負担額②が0、1割相当額はそのまま、上限月額調整は0（EN29・EN04 の返戻対策）')
+}
+// 無償化でない児童は、利用者負担額②＝1割相当額
+const taroTotal = rec('K122', '04').find((f) => f[5] === '1942330391')
+if (taroTotal && taroTotal[13] !== taroTotal[14]) {
+  fail.push(`無償化でない児童の利用者負担額②が1割相当額と違う: ${taroTotal[14]} / ${taroTotal[13]}`)
+} else if (taroTotal) {
+  pass.push('無償化でない児童は利用者負担額②＝1割相当額')
+}
 
 // 算定しない金額欄は空欄ではなく0（取込成功済みの実データに合わせる）
 const zeroSpots: Array<[string, string, number[]]> = [
@@ -286,6 +301,37 @@ for (const [kind, type, idxs] of zeroSpots) {
 }
 if (zeroMiss.length > 0) fail.push(`0を送るべき欄が空欄: ${[...new Set(zeroMiss)].join(', ')}`)
 else pass.push('算定しない金額欄は 0（空欄ではない）')
+
+// 減算の行（マイナス）も明細情報レコードに出て、合計が給付単位数と合うか（2026-12-04 修正）
+{
+  const dedChild: ChildBillingInput = {
+    ...children[0],
+    childName: '検証 減算', childNameKana: 'ケンショウ ゲンサン',
+    certificateNumber: '1942330399',
+    totalDays: 10, totalUnits: 5870 + 540 - 59,
+    breakdown: [
+      { code: '631111', unitCount: 587, count: 10, units: 5870 }, // 基本報酬
+      { code: '636240', unitCount: 54, count: 10, units: 540 },   // 送迎加算
+      { code: '638111', unitCount: -59, count: 1, units: -59 },  // 身体拘束廃止未実施減算（1%）
+    ],
+  }
+  const dedResult = buildKokuhorenCsv(
+    { facilityNumber: '1310000001', regionCode: '23', unitPrice: 11.2 },
+    '202607',
+    [dedChild],
+  )
+  const dedText = Encoding.convert(Array.from(dedResult.bytes!), { to: 'UNICODE', from: 'SJIS', type: 'string' }) as string
+  const dedRows = dedText.split(/\r?\n/).filter((l) => l.startsWith('2,')).map((l) => l.split(',').slice(2))
+  const d03 = dedRows.filter((f) => f[0] === 'K122' && f[1] === '03')
+  const d04 = dedRows.find((f) => f[0] === 'K122' && f[1] === '04')!
+  const minus = d03.find((f) => f[6] === '638111')
+  const sum03 = d03.reduce((s, f) => s + parseInt(f[9]), 0)
+  if (!minus) fail.push('減算の行が明細情報レコードに出ていない')
+  else if (minus[7] !== '-59' || minus[8] !== '1' || minus[9] !== '-59') fail.push(`減算の行の値が違う: ${minus.slice(6, 10).join(',')}`)
+  else if (sum03 !== 6351 || d04[9] !== '6351') fail.push(`明細情報の合計(${sum03})と給付単位数(${d04[9]})が 6351 で合わない`)
+  else if (dedResult.warnings.some((w) => w.includes('一致しません'))) fail.push('減算ありで合計不一致の警告が出ている')
+  else pass.push('減算の行（マイナス）も明細情報レコードに出て、合計が給付単位数と合う')
+}
 
 console.log('=== 検証結果 ===')
 pass.forEach((p) => console.log('  ✓', p))

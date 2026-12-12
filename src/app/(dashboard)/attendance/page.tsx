@@ -12,6 +12,8 @@ import { getStaffAccess } from '@/lib/require-admin'
 import type { Unit, PrevAttendanceRow } from '@/components/attendance/attendance-board'
 import type { ScheduleDefaults } from '@/lib/schedule-defaults'
 import { defaultSwitchTime, loadHolidayChecker } from '@/lib/daytime-switch'
+import { loadDayParentConfirmations, type DayParentConfirm } from '@/lib/schedule-week-confirm-db'
+import { compareUnitNames } from '@/lib/unit-order'
 
 export default async function AttendancePage({
   searchParams,
@@ -58,10 +60,13 @@ export default async function AttendancePage({
     })
   }
 
-  // 「すべて」表示はユニット（放デイ・児発など）で分けず、全員を名前順に並べる
+  // 「すべて」表示は、ユニットの順（プラスワン1 → プラスワン2 → 児童発達支援・@/lib/unit-order）、
+  // その中を名前順に並べる（2026-12-08 スタッフの要望。前は全員を名前順にしていた）
   const reservations = boards.flatMap((b) => b.board.reservations)
   if (showAllUnits) {
+    const unitNameById = new Map(units.map((u) => [u.id, u.name]))
     reservations.sort((a, b) =>
+      compareUnitNames(unitNameById.get(a.unit_id), unitNameById.get(b.unit_id)) ||
       (a.children?.name_kana ?? a.children?.name ?? '').localeCompare(b.children?.name_kana ?? b.children?.name ?? '', 'ja'),
     )
   }
@@ -91,7 +96,7 @@ export default async function AttendancePage({
   pastFromDate.setUTCDate(pastFromDate.getUTCDate() - 31)
   const pastFrom = pastFromDate.toISOString().slice(0, 10)
   const boardChildIds = [...new Set(reservations.map((r) => r.child_id))]
-  const [isHoliday, { data: contactsRaw }, { data: pastRaw }] = await Promise.all([
+  const [isHoliday, { data: contactsRaw }, { data: pastRaw }, parentConfirmByChild] = await Promise.all([
     loadHolidayChecker(supabase, boardChildIds, [today]),
     boardChildIds.length > 0
       ? supabase
@@ -106,6 +111,12 @@ export default async function AttendancePage({
       .eq('status', 'scheduled')
       .lt('date', realToday)
       .gte('date', pastFrom),
+    // 週の予定のお知らせに保護者が「確認しました」を押したか（利用状況の画面と同じ決め方）。
+    // 読めなくても出席管理は出す
+    loadDayParentConfirmations(boardChildIds, today).catch((e): Record<string, DayParentConfirm> => {
+      console.error('出席管理：保護者の確認を読めませんでした', e)
+      return {}
+    }),
   ])
   const switchTimeByChild: Record<string, string> = {}
   for (const id of boardChildIds) switchTimeByChild[id] = defaultSwitchTime(isHoliday(id, today))
@@ -150,6 +161,7 @@ export default async function AttendancePage({
       canEdit={access?.canEditOperations ?? false}
       switchTimeByChild={switchTimeByChild}
       pendingContactByChild={pendingContactByChild}
+      parentConfirmByChild={parentConfirmByChild}
       approvedServiceTypeByChild={approvedServiceTypeByChild}
       pastUnrecorded={pastUnrecorded}
     />
