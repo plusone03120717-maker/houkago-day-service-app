@@ -892,6 +892,32 @@ function transportTimePatch(
 }
 
 /**
+ * 便の子をまとめて保存する（2026-11-18 依頼主「おすすめのものを実装して」・案 C）。
+ * 前は画面から子ども1人ずつ順番に呼んでいて、5人の便なら往復が5回あった。
+ * ここでは1回の呼び出しで受け取り、子どもごとの保存をサーバーの中で同時に進める。
+ *
+ * 1人分の保存はその日の記録（daily_attendance）を読んでから書くので、同じ行に2つの保存が
+ * 重なると、行がない日は insert が一意の制約（child_id, unit_id, date）で片方こぼれ、
+ * 行がある日も送迎区分が古い値から計算される。手動でまとめた便は向きを見ずに束ねるため、
+ * 同じ子のお迎えとお送りが1つの便に入ることがある（12/12 デバッグ担当の点検）。
+ * そこで同じ子・同じユニット・同じ日の分だけは、前と同じく順番に保存する。
+ */
+export async function saveTransportRecords(inputs: TransportRecordInput[]) {
+  if (inputs.length === 0) return
+  if (await isTransportReadOnly()) return
+  const byRecord = new Map<string, TransportRecordInput[]>()
+  for (const input of inputs) {
+    const key = `${input.childId}|${input.unitId}|${input.date}`
+    byRecord.set(key, [...(byRecord.get(key) ?? []), input])
+  }
+  await Promise.all(
+    [...byRecord.values()].map(async (sameRecord) => {
+      for (const input of sameRecord) await saveTransportRecord(input)
+    })
+  )
+}
+
+/**
  * 送迎管理で編集した1行分を、その日の記録に保存する。
  * お迎え・お送りとも時刻は「出発時間」の欄に対応させ（お迎え＝学校などに着いて出る時刻、
  * お送り＝事業所を出る時刻）、到着は出発の10分後で補完する（transportTimePatch）。
@@ -901,18 +927,6 @@ function transportTimePatch(
  * 出席管理・日々の記録の表示も請求の送迎加算もこの欄の区別で動いているため、
  * 送迎管理の表示（transport/page.tsx）とまったく同じ判定を使う。
  */
-/**
- * 便の子をまとめて保存する（2026-11-18 依頼主「おすすめのものを実装して」・案 C）。
- * 前は画面から子ども1人ずつ順番に呼んでいて、5人の便なら往復が5回あった。
- * ここでは1回の呼び出しで受け取り、子どもごとの保存をサーバーの中で同時に進める。
- * 子どもごとの行は別々なので、同時に書いても互いに上書きしない（同じ子の同じ向きは1つの便に1行だけ）。
- */
-export async function saveTransportRecords(inputs: TransportRecordInput[]) {
-  if (inputs.length === 0) return
-  if (await isTransportReadOnly()) return
-  await Promise.all(inputs.map((input) => saveTransportRecord(input)))
-}
-
 export async function saveTransportRecord(input: TransportRecordInput) {
   if (await isTransportReadOnly()) return
   const { childId, unitId, date, direction, driverMemberId, vehicleId } = input
