@@ -168,3 +168,30 @@ Supabase の URL の設定は変えなくてよい（アプリはメールのリ
 
 - **更新の出し方**：今は master にマージすると Vercel が自動で出し直している。切り替えのあとは Cloudflare に出す必要がある。Cloudflare の Workers Builds を GitHub につなぎ、master へのマージで自動で出るようにする（公開用の値は Cloudflare の画面に置くので、公開リポジトリの GitHub には出ない）。つなぐまでは、PR の自動マージを止め、マージのたびに master で `node scripts/cf.mjs deploy-production --cutover` を動かす。
 - 1〜2週間問題がなければ、Vercel の放デイのプロジェクトを止める（転送が無くなるので、その前にスタッフのブックマークが新しいアドレスになっているか確かめる）。Vercel の別名のアドレス（チームの別名など）では、止めるまで古いアプリが本番の DB のまま開ける。気になるなら Vercel の画面で別名を外す。
+
+## 2026-12-12 本番を切り替えた
+
+予定の14時を早め、9時台に切り替えた（土曜で、次の自動の知らせが20:30だったため）。
+
+1. Vercel の Cron Jobs を画面で Disable にした（6つ）。
+2. `secrets-production` で値を15個入れ、`deploy-production --cutover` で feat/cloudflare-migration（9b68d25）を出した。
+3. 新しいアドレスで、画面・LIFF の画面・API の認証・ヘッダーを確かめた。組みこまれた値は本番の DB と本番の LIFF だけだった。
+4. LINE：スタッフ用の公式アカウントの Webhook を API で変え、検証が通った。保護者用 LIFF 2つ（利用連絡・アカウント登録、どちらも `/liff/register`）とスタッフ用 LIFF（`/liff/staff`）の行き先を画面で変えた。保護者用の公式アカウントには Webhook がない。リッチメニューは2つとも `liff.line.me` のリンクなので変えていない。
+5. PR #107 をマージした。古いアドレスはパスとクエリを保ったまま新しいアドレスへ 307 で転送される（`/` だけはアプリの `/login` を経由する）。
+6. スタッフでログインし、メニューの27ページがすべて開くこと、ダッシュボード・国保連請求・出席・送迎の中身が出ることを確かめた。
+
+### 更新の出し方（Workers Builds）
+
+同じ日に、Cloudflare の Workers Builds を GitHub の放デイのリポジトリにつないだ。master に push すると、Cloudflare が組み立てて本番に出す。
+
+| 設定 | 値 |
+|---|---|
+| 本番ブランチ | master（ほかのブランチの組み立てはしない） |
+| 組み立ての命令 | `npm run cf:build` |
+| 出す命令 | `npx opennextjs-cloudflare deploy` |
+| 組み立て用の値 | NEXT_PUBLIC_SUPABASE_URL・NEXT_PUBLIC_SUPABASE_ANON_KEY・NEXT_PUBLIC_APP_URL・NEXT_PUBLIC_LIFF_ID・NEXT_PUBLIC_LIFF_STAFF_ID、SUPABASE_SERVICE_ROLE_KEY（組み立て用の見本の値 build-placeholder） |
+
+- GitHub の Cloudflare のアプリは、放デイのリポジトリ1つだけに入れた。
+- 秘密の値（Worker の secret）は組み立てでは変わらない。足すときは `secrets-production` か Cloudflare の画面で入れる。
+- 公開用の値を変えたときは、Cloudflare の画面の「ビルド」→「変数とシークレット」も直す（組み立てに組みこまれるため）。
+- 組み立てが失敗しても、本番は前のバージョンのまま動く。
