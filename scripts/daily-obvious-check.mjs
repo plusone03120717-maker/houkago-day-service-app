@@ -1,0 +1,521 @@
+/**
+ * 放デイの「明らかな入れ間違い」の点検（毎朝の予約 houkago-daily-obvious-check で使う）。
+ * 第2版：2026-12-15 に作り直し（第1版は誤検知と見落としが多かった）。
+ *
+ *   node scripts/daily-obvious-check.mjs                        … 結果を標準出力に出すだけ
+ *   node scripts/daily-obvious-check.mjs --out <JSON の場所>     … 秘書が読む JSON も書く（前回の JSON と比べた「変わったこと」つき）
+ *   node scripts/daily-obvious-check.mjs --today 2026-12-14     … その日に動かしたつもりで調べる（試し用。今のデータを読む）
+ *   node scripts/daily-obvious-check.mjs --prev <前回の JSON>    … --out なしで前回と比べたいとき
+ *
+ * 本番は読むだけで、データは一切書き換えない。AI は使わず、決まった条件に当たるものだけを出す。
+ *
+ * ── 第1版から直したこと（2026-12-15・依頼主「点検について誤りが多いので、仕組みを精査して作り直して」）──
+ *  1. 日中一時だけの日（basic_service=false）を「放デイの時間が空」と出していた（12/3・12/11 の2件は誤検知）。
+ *     → 放デイの区分がある日だけ放デイの時間を見る。日中一時は日中一時の時間を別に見る。
+ *  2. 請求が実際に使う時間を見ていなかった。請求は「請求の手入力の時刻 → 利用時間 → 来所・退所」の順に拾い、
+ *     手入力で基本報酬を外した日は数えない（src/lib/billing/day-computation.ts の computeBillingDay）。
+ *     → 同じ順で時間を決め、基本報酬を手で外した日は放デイの時間を見ない。
+ *  3. 範囲が「14日前から」だったので、直っていない記録が毎日範囲の外へ落ち、件数が減って見えた（12/14→12/15 の 10→8件の1件）。
+ *     → 今月の1日から（10日までは、締め前の前月分も）見る。前回の JSON と比べ、消えた件は理由（直った／範囲の外／記録が消えた／条件の見直し）を書く。
+ *  4. 16:30〜16:30 を「終了が開始より前」と書いていた。→ 同じ時刻は「終了が開始と同じ」と書く。
+ *  5. 同じ間違いを毎回生む元（利用スケジュールの時間の間違い）を見ていなかった（相澤さんの 16:30〜16:30 は3回とも計画から）。
+ *     → 有効な利用スケジュールと特定日の上書きの時間も見る。
+ *  6. 過ぎた日が「予定」のまま（請求に出ない）を見ていなかった。→ 請求のユニットだけ足した。
+ *  7. 保護者の連絡は、同じ日に新しい連絡があれば新しい方で判断する（古い「利用」の承認でキャンセルを出さない）。
+ *     承認したのに予定へ反映できなかった連絡（apply_error）も足した。
+ *  ※ 欠席の連絡は「承認」ではなく「確認」で処理する。approval_status は欠席の連絡では使われず、いつも pending のまま。
+ *
+ * 条件を足す・減らすときは RULES の説明と、予約の SKILL.md（C:/Users/kaeru/.claude/t3-routines/houkago-daily-obvious-check/SKILL.md）の一覧の両方を直す。
+ * 確かめ：node scripts/verify-daily-obvious-check.mjs（本番を読まない。作り物のデータで条件ごとに確かめる）
+ */
+import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+
+export const VERSION = 2
+
+// ───────── 小さな道具 ─────────
+/** 時刻が入っているか（空・00:00 は入っていないとみなす。アプリの attendance-safeguards と同じ） */
+export const has = (t) => typeof t === 'string' && t.length >= 5 && t.slice(0, 5) !== '00:00'
+const mins = (t) => +t.slice(0, 2) * 60 + +t.slice(3, 5)
+const hm = (t) => (has(t) ? t.slice(0, 5).replace(/^0/, '') : '空')
+const firstTime = (...ts) => ts.find(has) ?? null
+export const addDays = (d, n) => new Date(new Date(`${d}T12:00:00Z`).getTime() + n * 86400e3).toISOString().slice(0, 10)
+const dow = (d) => new Date(`${d}T12:00:00Z`).getUTCDay()
+const wd = (d) => '日月火水木金土'[dow(d)]
+export const md = (d) => `${+d.slice(5, 7)}/${+d.slice(8, 10)}（${wd(d)}）`
+const ym = (d) => d.slice(0, 7)
+
+/** その日の分の国保連請求の名前と締め（翌月10日） */
+export function billingOf(date) {
+  const y = +date.slice(0, 4)
+  const m = +date.slice(5, 7)
+  const nm = m === 12 ? 1 : m + 1
+  return `${m}月分の国保連請求（締め ${nm}/10）`
+}
+
+/**
+ * 出席の記録を見る範囲。
+ * 今月の1日から。毎月10日（前月分の請求の締め）までは、前月の1日から。
+ * 先は45日（予定の時間の間違い・保護者の連絡・送迎表のため）。
+ */
+export function windowFor(today) {
+  const y = +today.slice(0, 4)
+  const m = +today.slice(5, 7)
+  const day = +today.slice(8, 10)
+  const first = (yy, mm) => `${yy}-${String(mm).padStart(2, '0')}-01`
+  const from = day <= 10 ? (m === 1 ? first(y - 1, 12) : first(y, m - 1)) : first(y, m)
+  return { from, to: addDays(today, 45) }
+}
+
+// ───────── 条件 ─────────
+/**
+ * データ（本番から読んだもの）と今日の日付から、当たった項目を返す。DB には触らない（確かめのスクリプトからも呼ぶ）。
+ *
+ * data = {
+ *   units: [{ id, name, is_billing_target }],
+ *   children: [{ id, name }],
+ *   attendance: daily_attendance の行（id・child_id・unit_id・date・status・basic_service・時刻の列・updated_at）,
+ *   basicRecords: 基本報酬の billing_daily_records（child_id・unit_id・date・is_checked・billing_start_time・billing_end_time）,
+ *   contacts: parent_attendance_contacts の行,
+ *   reservations: usage_reservations（child_id・date・status）,
+ *   plans: 有効な usage_plans,
+ *   dateOverrides: これから先の usage_plan_date_overrides,
+ *   schedules: これから先の transport_schedules, details: その transport_details,
+ * }
+ */
+/** 本番にある試し用の子ども（「テスト 花子」「テスト 太郎」）。点検に出さない */
+export const isTestChild = (name) => typeof name === 'string' && /^テスト[\s　]/.test(name)
+
+export function findItems(data, today) {
+  const { from, to } = windowFor(today)
+  const tomorrow = addDays(today, 1)
+  const in7 = addDays(today, 7)
+  const unit = Object.fromEntries(data.units.map((u) => [u.id, u]))
+  const childName = Object.fromEntries(data.children.map((c) => [c.id, c.name]))
+  const testChild = new Set(data.children.filter((c) => isTestChild(c.name)).map((c) => c.id))
+  data = {
+    ...data,
+    attendance: data.attendance.filter((a) => !testChild.has(a.child_id)),
+    contacts: (data.contacts ?? []).filter((c) => !testChild.has(c.child_id)),
+    plans: (data.plans ?? []).filter((p) => !testChild.has(p.child_id)),
+    details: (data.details ?? []).filter((d) => !testChild.has(d.child_id)),
+  }
+  const nameOf = (id) => childName[id] || String(id).slice(0, 8)
+  const basicRecord = new Map((data.basicRecords ?? []).map((r) => [`${r.child_id}|${r.unit_id}|${r.date}`, r]))
+
+  const items = []
+  const add = (o) =>
+    items.push({
+      id: `hk-${o.rule}-${o.key}`,
+      rule: o.rule,
+      level: o.level,
+      date: o.date,
+      child: o.child_id ? nameOf(o.child_id) : '',
+      unit: o.unitName ?? null,
+      what: o.what,
+      fix: o.fix,
+      billing: o.billing ?? null,
+      recordId: o.recordId ?? null,
+      table: o.table ?? null,
+    })
+
+  // ── 利用スケジュール（計画）の時間 ──
+  // 計画の時間がおかしいと、その曜日の記録が作られるたびに同じ間違いが入る（相澤さん 12/7・12/9・12/14 の 16:30〜16:30）。
+  // 予定を作るときの開始は「利用開始 → お迎え＋10分」、終了は「利用終了」（src/lib/schedule-defaults.ts）。
+  // 終了が空の計画は帰りの時刻（dropoff_time）までと見て、開始がそれと同じか後なら間違いとする。
+  const planWrongChildren = new Set()
+  const planProblem = (src) => {
+    const s = src.service_start_time
+    const e = has(src.service_end_time) ? src.service_end_time : null
+    const out = []
+    if (has(s) && e && mins(s) >= mins(e)) {
+      out.push(`放デイの利用時間が ${hm(s)}〜${hm(e)} で、終了が開始${mins(s) === mins(e) ? 'と同じ' : 'より前'}`)
+    } else if (has(s) && !e && has(src.dropoff_time) && mins(s) >= mins(src.dropoff_time)) {
+      out.push(`放デイの利用開始が ${hm(s)} で、帰りの時刻 ${hm(src.dropoff_time)} と${mins(s) === mins(src.dropoff_time) ? '同じ' : 'より後'}（利用終了は空）`)
+    }
+    if (src.daytime_support && has(src.daytime_support_start_time) && has(src.daytime_support_end_time) &&
+        mins(src.daytime_support_start_time) >= mins(src.daytime_support_end_time)) {
+      out.push(`日中一時の時間が ${hm(src.daytime_support_start_time)}〜${hm(src.daytime_support_end_time)} で、終了が開始より前`)
+    }
+    return out
+  }
+  const nextUseDate = (p) => {
+    for (let i = 0; i <= 45; i++) {
+      const d = addDays(today, i)
+      if (d < p.start_date || (p.end_date && d > p.end_date)) continue
+      if ((p.day_of_week ?? []).includes(dow(d))) return d
+    }
+    return null
+  }
+  const plansById = Object.fromEntries((data.plans ?? []).map((p) => [p.id, p]))
+  for (const p of data.plans ?? []) {
+    if (!p.is_active || (p.end_date && p.end_date < today)) continue
+    const problems = planProblem(p)
+    if (!problems.length) continue
+    const next = nextUseDate(p)
+    planWrongChildren.add(p.child_id)
+    // 同じ子の記録に、同じ時間の間違いが実際に出ているか（裏づけとして添える）
+    const seen = data.attendance
+      .filter((a) => a.child_id === p.child_id && a.status !== 'absent' && has(a.service_start_time) && has(a.service_end_time) &&
+        mins(a.service_start_time) >= mins(a.service_end_time))
+      .map((a) => md(a.date))
+    add({
+      rule: 'plan-time', key: p.id.slice(0, 8), level: next && next <= in7 ? 'urgent' : 'week',
+      date: next ?? p.start_date, child_id: p.child_id, unitName: unit[p.unit_id]?.name,
+      what: `利用スケジュール「${p.name ?? ''}」（${(p.day_of_week ?? []).map((d) => '日月火水木金土'[d]).join('・')}曜）の${problems.join('。')}` +
+        (seen.length ? `。この子の ${seen.join('・')} の記録も同じ形で入っている` : '') +
+        (next ? `。次に使う日は ${md(next)}` : ''),
+      fix: '利用スケジュールの画面で時間を直す。直すまでは、この曜日の予定が作られるたびに同じ間違いが入る',
+      billing: '直さないと、作られる日ごとに出席の時間を手で直す手間が出る（直し忘れると請求に入らない）',
+      recordId: p.id, table: 'usage_plans',
+    })
+  }
+  for (const o of data.dateOverrides ?? []) {
+    if (o.is_cancelled || o.date < today) continue
+    const p = plansById[o.plan_id]
+    if (!p) continue
+    const merged = {
+      service_start_time: o.service_start_time ?? p.service_start_time,
+      service_end_time: o.service_end_time ?? p.service_end_time,
+      dropoff_time: o.dropoff_time ?? p.dropoff_time,
+      daytime_support: p.daytime_support,
+      daytime_support_start_time: p.daytime_support_start_time,
+      daytime_support_end_time: p.daytime_support_end_time,
+    }
+    // 計画そのものの間違いは上で1件にまとめるので、上書きで変えた日だけを出す
+    if (!o.service_start_time && !o.service_end_time && !o.dropoff_time) continue
+    const problems = planProblem(merged)
+    if (!problems.length) continue
+    add({
+      rule: 'plan-time', key: `ov${String(o.id).slice(0, 8)}`, level: o.date <= in7 ? 'urgent' : 'week',
+      date: o.date, child_id: p.child_id, unitName: unit[p.unit_id]?.name,
+      what: `${md(o.date)} だけの予定の上書きで、${problems.join('。')}`,
+      fix: '利用スケジュールのその日の上書きを直す',
+      recordId: o.id, table: 'usage_plan_date_overrides',
+    })
+  }
+
+  // ── 出席の記録 ──
+  for (const a of data.attendance) {
+    if (a.date < from || a.date > to) continue
+    if (a.status === 'absent' || a.status === 'cancelled') continue
+    const u = unit[a.unit_id]
+    const billingUnit = !!u?.is_billing_target
+    const past = a.date < today
+    const base = { child_id: a.child_id, unitName: u?.name, date: a.date, recordId: a.id, table: 'daily_attendance' }
+    const key = a.id.slice(0, 8)
+
+    // 過ぎた日が「予定」のまま：請求は出席・欠席だけを数えるので、その日は請求に出ない
+    if (past && a.status === 'scheduled') {
+      if (billingUnit) {
+        add({ ...base, rule: 'past-scheduled', key, level: 'urgent',
+          what: '過ぎた日なのに、出席も欠席も付いていない（「予定」のまま）',
+          fix: '出席管理でその日を開き、出席か欠席を付ける（来ていなければ欠席）',
+          billing: `出席・欠席が付くまで ${billingOf(a.date)}に出ない` })
+      }
+      continue
+    }
+
+    // 放デイ（児発）の時間。日中一時だけの日（basic_service=false）は見ない
+    const basicDay = a.basic_service !== false
+    const rec = basicRecord.get(`${a.child_id}|${a.unit_id}|${a.date}`)
+    const basicExcluded = rec && rec.is_checked === false // 請求の画面で基本報酬を手で外した日
+    if (basicDay && !basicExcluded) {
+      const s = firstTime(rec?.billing_start_time, a.service_start_time, a.check_in_time)
+      const e = firstTime(rec?.billing_end_time, a.service_end_time, a.check_out_time)
+      if (past && a.status === 'attended') {
+        if (!billingUnit) {
+          // プログラミング・英会話は請求に関係しないので見ない
+        } else if (!s || !e) {
+          const daytimeFilled = a.daytime_support && has(a.daytime_support_start_time) && has(a.daytime_support_end_time)
+          add({ ...base, rule: 'time-missing', key, level: 'urgent',
+            what: `出席なのに放デイの利用時間が入っていない（開始 ${hm(s)}・終了 ${hm(e)}）` +
+              (daytimeFilled ? `。日中一時の時間（${hm(a.daytime_support_start_time)}〜${hm(a.daytime_support_end_time)}）は入っている` : ''),
+            fix: daytimeFilled
+              ? '日中一時だけの日なら、出席管理で放デイの区分を外す。放デイも使ったなら放デイの時間を入れる'
+              : '出席管理で利用時間を入れる（来ていなかったなら欠席にする）',
+            billing: `このままだと ${billingOf(a.date)}に入らない` })
+        } else if (mins(s) >= mins(e)) {
+          add({ ...base, rule: 'time-reversed', key, level: 'urgent',
+            what: `利用時間が ${hm(s)}〜${hm(e)} で、終了が開始${mins(s) === mins(e) ? 'と同じ' : 'より前'}`,
+            fix: '現場に実際の時間を確かめて、出席管理で直す',
+            billing: `このままだと ${billingOf(a.date)}に入らない（0分の扱い）` })
+        } else if (mins(e) - mins(s) > 600) {
+          add({ ...base, rule: 'time-too-long', key, level: 'urgent',
+            what: `利用時間が ${hm(s)}〜${hm(e)}（${Math.round((mins(e) - mins(s)) / 6) / 10}時間）で、10時間をこえている`,
+            fix: '現場に実際の時間を確かめて、出席管理で直す',
+            billing: `このままだと ${billingOf(a.date)}で時間の区分・延長の加算がまちがう` })
+        } else if (mins(e) - mins(s) < 30) {
+          add({ ...base, rule: 'time-too-short', key, level: 'week',
+            what: `出席の利用時間が ${hm(s)}〜${hm(e)}（${mins(e) - mins(s)}分）で、30分に足りない`,
+            fix: '実際の時間を確かめる。本当に30分未満なら、そのままでよい',
+            billing: `30分未満の日は ${billingOf(a.date)}に入らない` })
+        }
+      } else if (!past || a.status === 'scheduled') {
+        // 今日・これから先の予定：開始・終了がそろっていて、終了が開始と同じか前のものだけ
+        const ss = a.service_start_time
+        const se = a.service_end_time
+        if (has(ss) && has(se) && mins(ss) >= mins(se) && !planWrongChildren.has(a.child_id)) {
+          add({ ...base, rule: 'time-reversed', key, level: a.date <= tomorrow ? 'urgent' : 'week',
+            what: `${a.date === today ? '今日' : 'これから先'}の予定の利用時間が ${hm(ss)}〜${hm(se)} で、終了が開始${mins(ss) === mins(se) ? 'と同じ' : 'より前'}`,
+            fix: '予定の時間を直す（当日に実際の時間を入れるときでもよい）' })
+        }
+      }
+    }
+
+    // 日中一時の時間（料金は時間の長さで決まる・src/lib/billing/daytime-add.ts）
+    if (a.daytime_support) {
+      const ds = a.daytime_support_start_time
+      const de = a.daytime_support_end_time
+      if (past && a.status === 'attended') {
+        if (!has(ds) || !has(de)) {
+          add({ ...base, rule: 'daytime-missing', key, level: 'urgent',
+            what: `出席の日中一時の時間が入っていない（開始 ${hm(ds)}・終了 ${hm(de)}）`,
+            fix: '出席管理で日中一時の開始と終了を入れる（日中一時を使っていなければ日中一時を外す）',
+            billing: '日中一時の料金は時間の長さで決まるので、このままだと料金が決まらない' })
+        } else if (mins(ds) >= mins(de)) {
+          add({ ...base, rule: 'daytime-reversed', key, level: 'urgent',
+            what: `日中一時の時間が ${hm(ds)}〜${hm(de)} で、終了が開始${mins(ds) === mins(de) ? 'と同じ' : 'より前'}`,
+            fix: '現場に実際の時間を確かめて、出席管理で直す',
+            billing: '日中一時の料金は時間の長さで決まるので、このままだと料金がまちがう' })
+        }
+      } else if (has(ds) && has(de) && mins(ds) >= mins(de) && !planWrongChildren.has(a.child_id)) {
+        add({ ...base, rule: 'daytime-reversed', key, level: a.date <= tomorrow ? 'urgent' : 'week',
+          what: `予定の日中一時の時間が ${hm(ds)}〜${hm(de)} で、終了が開始${mins(ds) === mins(de) ? 'と同じ' : 'より前'}`,
+          fix: '予定の時間を直す' })
+      }
+      // 朝の日中一時（放デイ＋日中一時の日だけ・src/lib/daytime-morning.ts）
+      const ms = a.daytime_morning_start_time
+      const me = a.daytime_morning_end_time
+      if (basicDay && (has(ms) || has(me))) {
+        if (has(ms) !== has(me)) {
+          add({ ...base, rule: 'morning-partial', key, level: past ? 'urgent' : 'week',
+            what: `朝の日中一時の時間が片方だけ入っている（開始 ${hm(ms)}・終了 ${hm(me)}）`,
+            fix: '出席管理で朝の日中一時の開始と終了を両方入れる（使っていなければ両方消す）' })
+        } else if (mins(ms) >= mins(me)) {
+          add({ ...base, rule: 'morning-reversed', key, level: past ? 'urgent' : 'week',
+            what: `朝の日中一時の時間が ${hm(ms)}〜${hm(me)} で、終了が開始${mins(ms) === mins(me) ? 'と同じ' : 'より前'}`,
+            fix: '現場に実際の時間を確かめて、出席管理で直す' })
+        }
+      }
+    }
+  }
+
+  // ── 保護者の連絡 ──
+  // 欠席の連絡は「確認」で処理する（is_new が false になる）。利用の連絡は「承認」（approval_status）。
+  const contacts = (data.contacts ?? []).filter((c) => c.date >= from)
+  for (const p of contacts) {
+    // 今日・明日の分がまだ処理されていない
+    const waiting = p.status === 'absent' ? p.is_new : p.approval_status === 'pending'
+    if (waiting && p.date >= today && p.date <= tomorrow) {
+      add({ rule: 'contact-waiting', key: p.id.slice(0, 8), level: 'urgent', date: p.date, child_id: p.child_id,
+        what: `${p.date === today ? '今日' : '明日'}の分の${p.status === 'absent' ? '欠席' : '利用'}の連絡が、まだ処理されていない`,
+        fix: '保護者の連絡の画面で処理する（処理できるのはシステム管理者）',
+        recordId: p.id, table: 'parent_attendance_contacts' })
+    }
+    // 処理したのに予定へ反映できなかった
+    const handled = p.status === 'absent' ? !p.is_new : p.approval_status === 'approved'
+    if (handled && p.apply_error) {
+      add({ rule: 'contact-not-applied', key: p.id.slice(0, 8), level: p.date <= in7 ? 'urgent' : 'week', date: p.date,
+        child_id: p.child_id,
+        what: `${p.status === 'absent' ? '欠席' : '利用'}の連絡を処理したのに、予定に反映できていない（${p.apply_error}）`,
+        fix: '保護者の連絡の画面の「もう一度反映する」か、利用状況・出席管理で直す',
+        recordId: p.id, table: 'parent_attendance_contacts' })
+    }
+  }
+  // 承認ずみの利用の連絡なのに、予約がキャンセル（同じ日のいちばん新しい連絡で判断する）
+  const latest = new Map()
+  for (const p of contacts) {
+    const k = `${p.child_id}|${p.date}`
+    const cur = latest.get(k)
+    if (!cur || (p.reported_at ?? '') > (cur.reported_at ?? '')) latest.set(k, p)
+  }
+  const resBy = new Map((data.reservations ?? []).map((r) => [`${r.child_id}|${r.date}`, r.status]))
+  const cancelledBy = {}
+  for (const p of latest.values()) {
+    if (p.date < today) continue
+    if (p.status === 'attending' && p.approval_status === 'approved' && resBy.get(`${p.child_id}|${p.date}`) === 'cancelled') {
+      ;(cancelledBy[p.child_id] ??= []).push(p.date)
+    }
+  }
+  for (const [child_id, dates] of Object.entries(cancelledBy)) {
+    dates.sort()
+    add({ rule: 'approved-cancelled', key: child_id.slice(0, 8), level: dates[0] <= in7 ? 'urgent' : 'week', date: dates[0], child_id,
+      what: `保護者の利用の連絡は承認ずみなのに、予約がキャンセルになっている日が${dates.length}日ある（${dates.map(md).join('・')}）。保護者の画面は「承認しました」のまま`,
+      fix: '来るのか来ないのかを確かめて、利用状況で予約を戻すか、保護者に知らせる', table: 'usage_reservations' })
+  }
+
+  // ── 送迎表（今日から先）：同じ便に同じ子が2行 ──
+  const sched = Object.fromEntries((data.schedules ?? []).map((s) => [s.id, s]))
+  const seen = {}
+  for (const d of data.details ?? []) (seen[`${d.schedule_id}|${d.child_id}`] ??= []).push(d)
+  for (const rows of Object.values(seen)) {
+    if (rows.length < 2) continue
+    const s = sched[rows[0].schedule_id]
+    if (!s) continue
+    add({ rule: 'transport-duplicate', key: rows[0].id.slice(0, 8), level: 'week', date: s.date, child_id: rows[0].child_id,
+      unitName: unit[s.unit_id]?.name,
+      what: `送迎表の${s.direction === 'pickup' ? '迎え' : s.direction === 'dropoff' ? '送り' : ''}の便に、同じ子の行が${rows.length}つある`,
+      fix: '送迎管理で余分な行を外す', recordId: rows[0].id, table: 'transport_details' })
+  }
+
+  items.sort((a, b) => (a.level === b.level ? a.date.localeCompare(b.date) || a.id.localeCompare(b.id) : a.level === 'urgent' ? -1 : 1))
+  return items
+}
+
+// ───────── 前回との比べ ─────────
+/**
+ * 前回の JSON にあって今回ない項目に、消えた理由を付ける。
+ * 件数が減ったときに「直った」と決めつけないため（12/15 に、範囲の外に落ちただけの1件を「減った」と報告した）。
+ *   fixed        … 記録が前回のあとに書き換えられ、条件に当たらなくなった
+ *   deleted      … 記録が消えた（欠席の処理・予定の削除など）
+ *   out_of_range … 点検の範囲の外になった（前月分の締めが過ぎた・日付が過ぎた連絡など）。直ったかは見ていない
+ *   rule_changed … 記録は変わっていないが、点検の条件を直したので当たらなくなった（前回は誤検知）
+ *   other        … 記録は変わっていないが、関係するもの（請求の手入力・連絡の処理・計画など）で当たらなくなった
+ */
+export function compareWithPrevious(prev, items, data, today) {
+  if (!prev || !Array.isArray(prev.items)) return null
+  const { from } = windowFor(today)
+  const nowIds = new Set(items.map((i) => i.id))
+  const prevIds = new Set(prev.items.map((i) => i.id))
+  const prevAt = prev.atText ? new Date(`${prev.atText.replace(' ', 'T')}:00+09:00`) : null
+  const attById = new Map(data.attendance.map((a) => [a.id, a]))
+  const attByPrefix = new Map(data.attendance.map((a) => [a.id.slice(0, 8), a]))
+  const sameVersion = prev.version === VERSION
+  const gone = []
+  for (const p of prev.items) {
+    if (nowIds.has(p.id)) continue
+    let reason
+    const attendanceRule = /^(time-|daytime-|morning-|past-scheduled)/.test(p.rule)
+    const rec = attendanceRule
+      ? (p.recordId ? attById.get(p.recordId) : attByPrefix.get(p.id.split('-').pop()))
+      : null
+    if (p.date && p.date < from && attendanceRule) reason = 'out_of_range'
+    else if (attendanceRule && !rec) reason = 'deleted'
+    else if (rec && prevAt && rec.updated_at && new Date(rec.updated_at) > prevAt) reason = 'fixed'
+    else if (!sameVersion) reason = 'rule_changed'
+    else if (!attendanceRule && p.date && p.date < today && /contact|cancelled/.test(p.rule)) reason = 'out_of_range'
+    else reason = 'other'
+    gone.push({ id: p.id, rule: p.rule, date: p.date, child: p.child, unit: p.unit, what: p.what, reason, reasonText: REASON_TEXT[reason] })
+  }
+  return {
+    since: prev.atText ?? null,
+    previousCount: prev.count ?? null,
+    added: items.filter((i) => !prevIds.has(i.id)).map((i) => i.id),
+    gone,
+  }
+}
+export const REASON_TEXT = {
+  fixed: '記録が直された',
+  deleted: '記録が消えた（欠席の処理・予定の削除など）',
+  out_of_range: '点検の範囲の外になった（直ったかは見ていない）',
+  rule_changed: '点検の条件を直したので対象外になった（前回は誤検知）',
+  other: '記録は変わっていないが、関係する入力（請求の手入力・連絡の処理・計画など）で当たらなくなった',
+}
+
+// ───────── 本番から読む ─────────
+async function loadData(today) {
+  const env = Object.fromEntries(
+    readFileSync(new URL('../.env.local', import.meta.url), 'utf8')
+      .split(/\r?\n/)
+      .filter((l) => l.includes('=') && !l.startsWith('#'))
+      .map((l) => {
+        const i = l.indexOf('=')
+        return [l.slice(0, i).trim(), l.slice(i + 1).trim().replace(/^["']|["']$/g, '')]
+      })
+  )
+  const URL_ = env.NEXT_PUBLIC_SUPABASE_URL
+  const KEY = env.SUPABASE_SERVICE_ROLE_KEY
+  const H = { apikey: KEY, Authorization: `Bearer ${KEY}` }
+  // 読むだけ（GET）。1000件ずつ全部読む
+  async function all(table, query) {
+    let out = []
+    for (let start = 0; ; start += 1000) {
+      const r = await fetch(`${URL_}/rest/v1/${table}?${query}`, { headers: { ...H, Range: `${start}-${start + 999}` } })
+      if (!r.ok) throw new Error(`${table}: ${r.status} ${await r.text()}`)
+      const j = await r.json()
+      out = out.concat(j)
+      if (j.length < 1000) return out
+    }
+  }
+  const { from, to } = windowFor(today)
+  const [units, children, attendance, items, records, contacts, reservations, plans, dateOverrides, schedules] = await Promise.all([
+    all('units', 'select=id,name,is_billing_target'),
+    all('children', 'select=id,name'),
+    all('daily_attendance',
+      'select=id,child_id,unit_id,date,status,basic_service,service_start_time,service_end_time,check_in_time,check_out_time,' +
+      'daytime_support,daytime_support_start_time,daytime_support_end_time,daytime_morning_start_time,daytime_morning_end_time,updated_at' +
+      `&date=gte.${from}&date=lte.${to}`),
+    all('billing_service_items', 'select=id,trigger_field'),
+    all('billing_daily_records', `select=child_id,unit_id,date,service_item_id,is_checked,billing_start_time,billing_end_time&date=gte.${from}&date=lte.${today}`),
+    all('parent_attendance_contacts', `select=id,child_id,date,status,approval_status,is_new,reported_at,apply_error&date=gte.${from}`),
+    all('usage_reservations', `select=child_id,date,status&date=gte.${today}`),
+    all('usage_plans', 'select=id,child_id,unit_id,name,is_active,start_date,end_date,day_of_week,pickup_time,dropoff_time,service_start_time,service_end_time,daytime_support,daytime_support_start_time,daytime_support_end_time&is_active=eq.true'),
+    all('usage_plan_date_overrides', `select=id,plan_id,date,is_cancelled,pickup_time,dropoff_time,service_start_time,service_end_time&date=gte.${today}`),
+    all('transport_schedules', `select=id,unit_id,date,direction&date=gte.${today}`),
+  ])
+  const basicIds = new Set(items.filter((i) => i.trigger_field === 'basic').map((i) => i.id))
+  const basicRecords = records.filter((r) => basicIds.has(r.service_item_id))
+  let details = []
+  const ids = schedules.map((s) => s.id)
+  for (let i = 0; i < ids.length; i += 80) {
+    details = details.concat(await all('transport_details', `select=id,schedule_id,child_id&schedule_id=in.(${ids.slice(i, i + 80).join(',')})`))
+  }
+  return { units, children, attendance, basicRecords, contacts, reservations, plans, dateOverrides, schedules, details }
+}
+
+// ───────── 動かす ─────────
+async function main() {
+  const arg = (name) => {
+    const i = process.argv.indexOf(name)
+    return i > 0 ? process.argv[i + 1] : null
+  }
+  const jstNow = new Date(Date.now() + 9 * 3600e3)
+  const today = arg('--today') ?? jstNow.toISOString().slice(0, 10)
+  const atText = jstNow.toISOString().slice(0, 16).replace('T', ' ')
+  const outPath = arg('--out')
+  const prevPath = arg('--prev') ?? outPath
+
+  const data = await loadData(today)
+  const items = findItems(data, today)
+  let prev = null
+  if (prevPath && existsSync(prevPath)) {
+    try { prev = JSON.parse(readFileSync(prevPath, 'utf8')) } catch { prev = null }
+  }
+  const changes = compareWithPrevious(prev, items, data, today)
+  const { from, to } = windowFor(today)
+
+  const result = {
+    ok: true,
+    version: VERSION,
+    atText,
+    today,
+    range: {
+      attendance: `${from}〜${to}`,
+      note: '出席の記録は今月の1日から（毎月10日までは前月の1日から）。前の版の「14日前から」はやめた',
+      contacts: `${from}〜`,
+    },
+    count: { urgent: items.filter((i) => i.level === 'urgent').length, week: items.filter((i) => i.level === 'week').length },
+    items,
+    changes,
+  }
+  if (outPath) writeFileSync(outPath, JSON.stringify(result, null, 1), 'utf8')
+
+  console.log(`# 放デイ 明らかな間違いの点検（第${VERSION}版） ${atText}${arg('--today') ? `（${today} として）` : ''}`)
+  console.log(`急ぎ ${result.count.urgent}件・今週中 ${result.count.week}件（出席の記録 ${from}〜${to}）`)
+  for (const i of items) {
+    console.log(`- [${i.level === 'urgent' ? '急ぎ' : '今週中'}] ${md(i.date)} ${i.unit ? i.unit + ' ' : ''}${i.child}：${i.what} → ${i.fix}`)
+  }
+  if (!items.length) console.log('- 見つかりませんでした')
+  if (changes) {
+    console.log(`## 前回（${changes.since}）から：新しく ${changes.added.length}件・消えた ${changes.gone.length}件`)
+    for (const g of changes.gone) console.log(`- 消えた：${g.date ? md(g.date) : ''} ${g.unit ?? ''} ${g.child}（${g.rule}）→ ${g.reasonText}`)
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((e) => {
+    console.error(e)
+    process.exit(1)
+  })
+}
