@@ -6,8 +6,14 @@
  *   node scripts/daily-obvious-check.mjs --out <JSON の場所>     … 秘書が読む JSON も書く（前回の JSON と比べた「変わったこと」つき）
  *   node scripts/daily-obvious-check.mjs --today 2026-12-14     … その日に動かしたつもりで調べる（試し用。今のデータを読む）
  *   node scripts/daily-obvious-check.mjs --prev <前回の JSON>    … --out なしで前回と比べたいとき
+ *   node scripts/daily-obvious-check.mjs --out <JSON> --notify-line 成瀬友美
+ *                                                              … まだ直っていない「急ぎ」をすべて、その職員へスタッフ用の公式 LINE で知らせる
+ *   … --notify-line 成瀬友美 --notify-dry-run                   … 送らずに、送る文面だけを出す（試し用）
  *
  * 本番は読むだけで、データは一切書き換えない。AI は使わず、決まった条件に当たるものだけを出す。
+ * 外へ送るのは --notify-line を付けたときの LINE の1通だけ（2026-12-15 依頼主「明確な問題があったら
+ * 公式アカウントの LINE で成瀬友美さんに知らせて」「対応していないものはすべて報告するように」）。
+ * 直っていない急ぎは直るまで毎回入れる。初めてのものと前から残るものは、JSON の notice.notifiedIds で見分ける。
  *
  * ── 第1版から直したこと（2026-12-15・依頼主「点検について誤りが多いので、仕組みを精査して作り直して」）──
  *  1. 日中一時だけの日（basic_service=false）を「放デイの時間が空」と出していた（12/3・12/11 の2件は誤検知）。
@@ -413,9 +419,98 @@ export const REASON_TEXT = {
   other: '記録は変わっていないが、関係する入力（請求の手入力・連絡の処理・計画など）で当たらなくなった',
 }
 
+// ───────── LINE のお知らせ ─────────
+const LINE_PUSH_API = 'https://api.line.me/v2/bot/message/push'
+const APP_URL = 'https://houkago.plus-one-naruse.com' // src/lib/production-url.ts と同じ
+const NOTICE_MAX_ITEMS = 15 // LINE の1通は 5000 文字まで。多いときは残りを件数だけにする
+
+/**
+ * 今回知らせる項目を分ける。知らせるのは「急ぎ」だけで、まだ直っていないものは毎回すべて入れる
+ * （2026-12-15 依頼主「対応していないものはすべて報告するように」）。
+ *   fresh … 初めて知らせるもの（前に送った notice.notifiedIds にない）
+ *   still … 前に知らせたのに、まだ直っていないもの
+ * お知らせを始める前の JSON（notice がない）なら、今の急ぎはすべて fresh（友美さんへはまだ1件も届いていないため）。
+ */
+export function pickNoticeItems(items, prev) {
+  const urgent = items.filter((i) => i.level === 'urgent')
+  const known = new Set(Array.isArray(prev?.notice?.notifiedIds) ? prev.notice.notifiedIds : [])
+  return { fresh: urgent.filter((i) => !known.has(i.id)), still: urgent.filter((i) => known.has(i.id)) }
+}
+
+/** 送る文面。急ぎが1件もなければ null */
+export function noticeText(fresh, still, today) {
+  const total = fresh.length + still.length
+  if (!total) return null
+  const lines = [
+    `【放デイ 出席の点検】${md(today)}`,
+    `まだ直っていない急ぎの入れ間違いが ${total}件 あります` + (fresh.length && still.length ? `（うち初めてのお知らせ ${fresh.length}件）。` : '。'),
+  ]
+  let shown = 0
+  const section = (title, list) => {
+    if (!list.length) return
+    lines.push('', `■ ${title}（${list.length}件）`)
+    for (const i of list) {
+      if (shown >= NOTICE_MAX_ITEMS) break
+      shown++
+      lines.push('')
+      lines.push(`・${md(i.date)} ${i.unit ? i.unit + ' ' : ''}${i.child || ''}`.trimEnd())
+      lines.push(i.what)
+      lines.push(`→ ${i.fix}`)
+    }
+  }
+  section('初めてのお知らせ', fresh)
+  section('前にお知らせして、まだ直っていないもの', still)
+  if (total > shown) lines.push('', `ほか ${total - shown}件（アプリで確認してください）`)
+  lines.push('', '直っていないものは、直るまで毎朝お知らせします。', `${APP_URL}/attendance`)
+  return lines.join('\n').slice(0, 4900)
+}
+
+/** --notify-line の名前の職員（退職していない・LINE 連携ずみ）を本番から読む */
+async function findStaff(env, name, today) {
+  const norm = (s) => String(s ?? '').replace(/[\s　]/g, '')
+  const KEY = env.SUPABASE_SERVICE_ROLE_KEY
+  const r = await fetch(`${env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/staff_members?select=id,name,line_user_id,retired_at`, {
+    headers: { apikey: KEY, Authorization: `Bearer ${KEY}` },
+  })
+  if (!r.ok) throw new Error(`職員の一覧を読めませんでした（${r.status}）`)
+  const hit = (await r.json()).filter((s) => norm(s.name) === norm(name))
+  if (hit.length !== 1) throw new Error(`職員「${name}」が${hit.length ? '2人以上' : '見つかりません'}`)
+  const s = hit[0]
+  if (s.retired_at && s.retired_at <= today) throw new Error(`「${s.name}」さんは退職日を過ぎています`)
+  if (!s.line_user_id) throw new Error(`「${s.name}」さんは LINE が連携されていません`)
+  return s
+}
+
+/**
+ * まだ直っていない急ぎをすべて LINE で知らせ、JSON に残す notice を返す。失敗しても点検そのものは止めない。
+ * notifiedIds は「友美さんへ届いたことがあり、今も残っている急ぎ」（次の回の「初めて／前から」の見分けに使う）。
+ * 送れなかったときは増やさない。
+ */
+async function notify({ env, name, dryRun, items, prev, today, atText }) {
+  const { fresh, still } = pickNoticeItems(items, prev)
+  const text = noticeText(fresh, still, today)
+  const kept = still.map((i) => i.id)
+  const base = { to: name, atText, freshIds: fresh.map((i) => i.id), stillIds: kept }
+  if (!text) return { ...base, status: 'nothing', notifiedIds: [] }
+  if (dryRun) return { ...base, status: 'dry_run', text, notifiedIds: kept }
+  try {
+    if (!env.LINE_CHANNEL_ACCESS_TOKEN) throw new Error('LINE_CHANNEL_ACCESS_TOKEN が .env.local にありません')
+    const staff = await findStaff(env, name, today)
+    const res = await fetch(LINE_PUSH_API, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to: staff.line_user_id, messages: [{ type: 'text', text }] }),
+    })
+    if (!res.ok) throw new Error(`LINE の送信に失敗（${res.status} ${(await res.text()).slice(0, 200)}）`)
+    return { ...base, status: 'sent', text, notifiedIds: [...kept, ...fresh.map((i) => i.id)] }
+  } catch (e) {
+    return { ...base, status: 'failed', error: e instanceof Error ? e.message : String(e), text, notifiedIds: kept }
+  }
+}
+
 // ───────── 本番から読む ─────────
-async function loadData(today) {
-  const env = Object.fromEntries(
+function readEnv() {
+  return Object.fromEntries(
     readFileSync(new URL('../.env.local', import.meta.url), 'utf8')
       .split(/\r?\n/)
       .filter((l) => l.includes('=') && !l.startsWith('#'))
@@ -424,6 +519,10 @@ async function loadData(today) {
         return [l.slice(0, i).trim(), l.slice(i + 1).trim().replace(/^["']|["']$/g, '')]
       })
   )
+}
+
+async function loadData(today) {
+  const env = readEnv()
   const URL_ = env.NEXT_PUBLIC_SUPABASE_URL
   const KEY = env.SUPABASE_SERVICE_ROLE_KEY
   const H = { apikey: KEY, Authorization: `Bearer ${KEY}` }
@@ -499,6 +598,12 @@ async function main() {
     items,
     changes,
   }
+  const notifyName = arg('--notify-line')
+  if (notifyName) {
+    result.notice = await notify({
+      env: readEnv(), name: notifyName, dryRun: process.argv.includes('--notify-dry-run'), items, prev, today, atText,
+    })
+  }
   if (outPath) writeFileSync(outPath, JSON.stringify(result, null, 1), 'utf8')
 
   console.log(`# 放デイ 明らかな間違いの点検（第${VERSION}版） ${atText}${arg('--today') ? `（${today} として）` : ''}`)
@@ -510,6 +615,17 @@ async function main() {
   if (changes) {
     console.log(`## 前回（${changes.since}）から：新しく ${changes.added.length}件・消えた ${changes.gone.length}件`)
     for (const g of changes.gone) console.log(`- 消えた：${g.date ? md(g.date) : ''} ${g.unit ?? ''} ${g.child}（${g.rule}）→ ${g.reasonText}`)
+  }
+  const n = result.notice
+  if (n) {
+    const label = {
+      sent: `${n.to}さんへ LINE で急ぎ ${n.freshIds.length + n.stillIds.length}件を知らせた（初めて ${n.freshIds.length}件・前から ${n.stillIds.length}件）`,
+      nothing: `直っていない急ぎがないので、${n.to}さんへの LINE は送っていない`,
+      dry_run: `試し（送っていない）。${n.to}さんへ送る文面：`,
+      failed: `${n.to}さんへの LINE が送れなかった（${n.error}）。次の回にもう一度知らせる`,
+    }[n.status]
+    console.log(`## LINE のお知らせ：${label}`)
+    if (n.status === 'dry_run') console.log(n.text)
   }
 }
 
