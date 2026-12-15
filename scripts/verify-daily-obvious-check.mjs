@@ -3,7 +3,7 @@
  *   node scripts/verify-daily-obvious-check.mjs
  * どれかが外れたら終了コード 1。
  */
-import { findItems, compareWithPrevious, windowFor, VERSION } from './daily-obvious-check.mjs'
+import { findItems, compareWithPrevious, windowFor, VERSION, pickNoticeItems, noticeText } from './daily-obvious-check.mjs'
 
 let failed = 0
 const check = (name, ok, detail = '') => {
@@ -193,6 +193,30 @@ check('範囲：1/5 は前年 12/1 から', windowFor('2027-01-05').from === '20
   d.children.push({ id: 'ct', name: 'テスト 花子' })
   d.attendance = [att({ child_id: 'ct', status: 'scheduled' })]
   check('試し用の子ども → 出ない', run(d).length === 0, rules(run(d)))
+}
+// 21. LINE のお知らせ：直っていない急ぎを毎回すべて・初めてと前からを分ける
+{
+  const it = (id, level = 'urgent') => ({ id, level, date: '2026-12-14', child: '子1', unit: 'プラスワン1', what: '何か', fix: '直す' })
+  const items = [it('a'), it('b'), it('w', 'week')]
+  const ids = (l) => l.map((i) => i.id).join()
+  let r = pickNoticeItems(items, null)
+  check('お知らせ：前回なし → 急ぎはすべて初めて', ids(r.fresh) === 'a,b' && r.still.length === 0, JSON.stringify(r))
+  r = pickNoticeItems(items, { items: [it('a'), it('b')] })
+  check('お知らせ：始める前の JSON（notice なし）→ 前からの急ぎも初めてとして入る', ids(r.fresh) === 'a,b', JSON.stringify(r))
+  r = pickNoticeItems(items, { items: [], notice: { notifiedIds: ['a', 'b'] } })
+  check('お知らせ：知らせたが直っていない → 前からとして毎回入る', r.fresh.length === 0 && ids(r.still) === 'a,b', JSON.stringify(r))
+  check('お知らせ：前からだけでも送る', noticeText(r.fresh, r.still, '2026-12-15') !== null)
+  r = pickNoticeItems(items, { items: [], notice: { notifiedIds: ['a', 'gone'] } })
+  check('お知らせ：届いていない b は初めて・a は前から', ids(r.fresh) === 'b' && ids(r.still) === 'a', JSON.stringify(r))
+  r = pickNoticeItems([it('w', 'week')], null)
+  check('お知らせ：今週中だけ → 送らない', noticeText(r.fresh, r.still, '2026-12-15') === null)
+  const t = noticeText([it('a')], [it('b')], '2026-12-15')
+  check('お知らせ：文面に件数・2つの見出し・日付・子・直し方・リンク', t.includes('2件 あります（うち初めてのお知らせ 1件）') &&
+    t.includes('■ 初めてのお知らせ（1件）') && t.includes('■ 前にお知らせして、まだ直っていないもの（1件）') &&
+    /12\/14（月）/.test(t) && t.includes('子1') && t.includes('→ 直す') && t.includes('/attendance'), t)
+  const many = Array.from({ length: 40 }, (_, k) => it(`m${k}`))
+  const tm = noticeText(many.slice(0, 10), many.slice(10), '2026-12-15')
+  check('お知らせ：多いときは15件まで・5000文字未満', tm.includes('ほか 25件') && tm.length < 5000, String(tm.length))
 }
 check(`版 ${VERSION}`, VERSION === 2)
 
