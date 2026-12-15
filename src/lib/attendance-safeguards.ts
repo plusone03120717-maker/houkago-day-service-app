@@ -32,7 +32,7 @@ export function absentToAttendedMessage(prevStatus: string | null | undefined): 
   if (prevStatus !== 'absent') return null
   return (
     'この日は「欠席」になっています。「出席」に変えますか？\n\n' +
-    '欠席にしたときに消えた送迎と、手で入れた時間は戻りません。出席にしたあと、利用時間と送迎を確かめてください。'
+    '欠席にしたときに消えた送迎と、手で入れた時間は戻りません（予定の時間と送迎が入ることがあります）。出席にしたあと、利用時間と送迎を確かめてください。'
   )
 }
 

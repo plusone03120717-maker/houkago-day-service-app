@@ -636,6 +636,41 @@ export function AttendanceBoard({
       if (updates.status === 'attended' && isAttendedWithoutTime(row)) setExpanded(row.id)
     }
 
+    // 出席にしたとき、送迎の欄が予定の値のまま「予定から自動入力（未保存）」になっていたら、
+    // その表示どおりに続けて保存する（スタッフが入力欄を開いて「保存」を押していたのと同じ中身）。
+    // 以前は利用時間だけを保存していたため、送迎時間が行に出ず、毎回「保存」を押す二度手間になっていた
+    // （2026-12-15 スタッフから）。入力欄で直しかけの子・時刻の食い違いがある子はさわらない。
+    // 日中一時がある子（両方の日・日中一時だけの日）も今までどおり手で入れてもらう：
+    // 予定の送迎を放デイの欄に入れると、日中一時の欄の送迎と二重になったり、
+    // 「両方」が「放デイだけ」で保存されて請求先が変わったりするため（デバッグ担当の点検）
+    const savePresetTransport = async (row: Attendance): Promise<Attendance> => {
+      if (updates.status !== 'attended' || row.status !== 'attended') return row
+      if (!canEdit || fieldStates[row.id] || savedOnce.has(row.id)) return row
+      // 利用時間が入りきらなかった子は、今までどおり入力欄を開いて本当の時刻を入れてもらう
+      // （空の終わりを既定の時刻で埋めて保存すると、基本報酬の時間区分が変わるため）
+      if (isAttendedWithoutTime(row)) return row
+      const sched = scheduleDefaultsByKey[unitChildKey(row.unit_id, row.child_id)]
+      if (!sched || sched.daytimeSupport || row.daytime_support || hasMorningDaytime(row)) return row
+      const shown = buildInitialFields(row)
+      if (shown.daytimeSupport) return row
+      if (!isSchedulePresetFields(initFields(row, defaultServiceEndTime), shown)) return row
+      if (morningFieldsError(shown)) return row
+      if (easyError(easyFromFields(shown, switchOf(row.child_id)), shown)) return row
+      const { data, error } = await supabase
+        .from('daily_attendance')
+        .update(buildTransportUpdate(shown))
+        .eq('id', row.id)
+        .select('*')
+        .single()
+      if (error || !data) {
+        // 出席は付いている。送迎は今までどおり未保存なので、入力欄を開いて気づけるようにする
+        setExpanded(row.id)
+        return row
+      }
+      setSavedOnce((prev) => new Set(prev).add(row.id))
+      return data as unknown as Attendance
+    }
+
     if (existing) {
       const { data, error } = await supabase
         .from('daily_attendance')
@@ -644,7 +679,11 @@ export function AttendanceBoard({
         .select('*')
         .single()
       if (error) { alert(`更新エラー: ${error.message}`); setSaving(null); return }
-      if (data) { applyRow(data as unknown as Attendance); openIfNoTime(data as unknown as Attendance) }
+      if (data) {
+        const row = await savePresetTransport(data as unknown as Attendance)
+        applyRow(row)
+        openIfNoTime(row)
+      }
     } else {
       const { data, error } = await supabase
         .from('daily_attendance')
@@ -660,7 +699,11 @@ export function AttendanceBoard({
         .select('*')
         .single()
       if (error) { alert(`登録エラー: ${error.message}`); setSaving(null); return }
-      if (data) { applyRow(data as unknown as Attendance); openIfNoTime(data as unknown as Attendance) }
+      if (data) {
+        const row = await savePresetTransport(data as unknown as Attendance)
+        applyRow(row)
+        openIfNoTime(row)
+      }
     }
 
     // 欠席になった場合、送迎スケジュールからも削除
