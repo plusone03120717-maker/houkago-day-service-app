@@ -11,6 +11,7 @@ import { TransportTab } from './transport-tab'
 import { MyTransportSection } from './my-transport-section'
 import { EventsTab } from './events-tab'
 import { DayUsersSection } from './day-users-section'
+import { DayStaffSection } from './day-staff-section'
 import { eventTypeInfo } from '@/lib/schedule-events'
 import {
   Loader2, AlertCircle, ChevronLeft, ChevronRight, Clock, CalendarDays,
@@ -860,6 +861,9 @@ export default function StaffSchedulePage() {
 
         {/* その日の利用者（自分の送迎や予定がない日も出す） */}
         {accessToken && <DayUsersSection accessToken={accessToken} date={date} reloadKey={reloadKey} />}
+
+        {/* その日の出勤者（シフトから・2026-12-17 スタッフの頼み） */}
+        {accessToken && <DayStaffSection accessToken={accessToken} date={date} reloadKey={reloadKey} />}
 
         {/* 申請ページへ（表示中の日付をそのまま開く） */}
         <Link
