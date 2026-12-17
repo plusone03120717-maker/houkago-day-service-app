@@ -23,6 +23,9 @@ type ItemRow = {
   updated_at: string
 }
 
+/** 新しいメッセージが来たら「受付」に戻す状態 */
+const REOPEN_ON_NEW_MESSAGE = ['waiting_requester', 'proposed']
+
 /** 終わっていない件として扱う状態 */
 const CLOSED_STATUSES = ['done', 'cancelled', 'rejected']
 
@@ -176,7 +179,8 @@ export async function createItem(
 
 /**
  * 件に新しい動きがあったことを記録する。
- * 聞き返しへの返事を待っていた件は「受付」に戻し、PC の Claude Code がもう一度拾うようにする。
+ * 聞き返しへの返事を待っていた件・承認待ちの提案に付け足しがあった件は「受付」に戻し、
+ * PC の Claude Code がもう一度拾うようにする（提案は付け足しを入れて作り直す）。
  */
 export async function bumpItem(
   admin: SupabaseClient,
@@ -194,7 +198,7 @@ export async function bumpItem(
     .from('dev_desk_items')
     .update({
       updated_at: new Date().toISOString(),
-      ...(current.status === 'waiting_requester' ? { status: 'received' } : {}),
+      ...(REOPEN_ON_NEW_MESSAGE.includes(current.status) ? { status: 'received' } : {}),
       ...(opts.containsPersonalInfo && !current.contains_personal_info
         ? { contains_personal_info: true }
         : {}),
