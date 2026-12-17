@@ -6,7 +6,7 @@ export function receivedMessage(code: string, kind: DevDeskKind, attachmentCount
     question: 'パソコンの Claude が調べてお返事します。',
     data_question: 'パソコンの Claude がデータを調べてお返事します。',
     data_change: 'パソコンの Claude が確かめて直し、何をどう変えたかをお知らせします。',
-    app_change: 'パソコンの Claude が直し方の案を作ります。依頼主の承認を受けてから作ります。',
+    app_change: 'パソコンの Claude が直し方の案を作ります。大石彰人さんの承認を受けてから作ります。',
     other: 'パソコンの Claude が確かめてお返事します。',
   }
   const lines = [`受け付けました（${code}）。`, next[kind]]

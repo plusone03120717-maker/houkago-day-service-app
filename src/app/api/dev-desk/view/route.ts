@@ -29,7 +29,7 @@ export async function GET(req: NextRequest) {
 
   const admin = createAdminClient()
   if (!(await isDevDeskApprover(admin, lineUserId))) {
-    return NextResponse.json({ error: 'この画面は依頼主だけが見られます' }, { status: 403 })
+    return NextResponse.json({ error: 'この画面は大石彰人さんだけが見られます' }, { status: 403 })
   }
 
   const code = req.nextUrl.searchParams.get('code')
