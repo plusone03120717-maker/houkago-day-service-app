@@ -60,7 +60,7 @@ function noticeText(item) {
   const code = itemCode(item.item_no)
   const lines = [`【開発窓口・承認待ち】${code}（${KIND_LABEL[item.kind] ?? item.kind}）`]
   if (item.contains_personal_info || !item.proposal_public) {
-    lines.push('個人情報を含むため、中身は依頼主だけが見られる画面にあります。')
+    lines.push('個人情報を含むため、中身は大石彰人さんだけが見られる画面にあります。')
   } else {
     lines.push(item.proposal_public)
   }
@@ -91,7 +91,7 @@ async function main() {
       )
       console.log(`${itemCode(item.item_no)}  ${KIND_LABEL[item.kind] ?? item.kind}  状態: ${STATUS_LABEL[item.status] ?? item.status}`)
       console.log(`件名: ${item.title}`)
-      console.log(`出した人: ${who(item)}${item.dev_desk_members?.is_approver ? '（依頼主）' : ''}`)
+      console.log(`出した人: ${who(item)}${item.dev_desk_members?.is_approver ? '（承認役）' : ''}`)
       console.log(`個人情報: ${item.contains_personal_info ? 'あり' : 'なし'}`)
       console.log(`受付: ${jst(item.created_at)}  最終: ${jst(item.updated_at)}`)
       if (item.proposal) console.log(`\n--- 提案 ---\n${item.proposal}`)
@@ -152,7 +152,7 @@ async function main() {
         env,
         api,
         item,
-        `${itemCode(item.item_no)} の直し方の案を作りました。依頼主の承認を待っています。承認されたら作り始めて、できたらお知らせします。`
+        `${itemCode(item.item_no)} の直し方の案を作りました。大石彰人さんの承認を待っています。承認されたら作り始めて、できたらお知らせします。`
       )
       console.log('提案を置きました。次の知らせを【放デイ】スレッドの返事にそのまま書いてください（Muse が読みます）:\n')
       console.log(noticeText({ ...item, ...updated }))
@@ -179,7 +179,7 @@ async function main() {
         api,
         item,
         decision === 'approve'
-          ? `${code} は依頼主の承認が出ました。これから作ります。できたら本番に出して、お知らせします。`
+          ? `${code} は大石彰人さんの承認が出ました。これから作ります。できたら本番に出して、お知らせします。`
           : `${code} は、今回は見送りになりました。${note ? `\n${note}` : ''}`
       )
       console.log(`${code} を「${decision === 'approve' ? '承認ずみ' : '見送り'}」にして、出した人に知らせました`)

@@ -19,7 +19,7 @@ export default async function DevDeskListPage() {
     <div className="mx-auto max-w-3xl space-y-4">
       <div>
         <h1 className="text-2xl font-bold text-gray-900">開発窓口</h1>
-        <p className="text-sm text-gray-500">開発窓口の公式 LINE で受け付けた件です。この画面は依頼主だけが見られます。</p>
+        <p className="text-sm text-gray-500">開発窓口の公式 LINE で受け付けた件です。この画面は大石彰人さんだけが見られます。</p>
       </div>
       <DevDeskItemList items={items} hrefFor={(c) => `/dev-desk/${c}`} />
     </div>
