@@ -100,7 +100,7 @@ async function main() {
       if (item.result) console.log(`\n--- 結果 ---\n${item.result}`)
       console.log('\n--- やり取り（古い順） ---')
       for (const m of msgs) {
-        const from = m.direction === 'in' ? who(item) : m.sender === 'claude_code' ? 'パソコンの Claude' : 'Bot'
+        const from = m.direction === 'in' ? who(item) : m.sender === 'claude_code' ? 'パソコンの Claude' : m.sender === 'owner' ? '大石彰人' : 'Bot'
         const body = m.kind === 'text' ? m.text : `（${m.kind === 'image' ? '画像' : m.kind === 'file' ? 'ファイル' : 'その他'}${m.storage_path ? `: ${m.storage_path}` : ''}）`
         console.log(`[${jst(m.created_at)}] ${from}: ${body}`)
       }
