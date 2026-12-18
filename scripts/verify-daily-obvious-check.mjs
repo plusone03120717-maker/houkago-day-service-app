@@ -3,7 +3,7 @@
  *   node scripts/verify-daily-obvious-check.mjs
  * どれかが外れたら終了コード 1。
  */
-import { findItems, compareWithPrevious, windowFor, VERSION, pickNoticeItems, noticeText } from './daily-obvious-check.mjs'
+import { findItems, compareWithPrevious, windowFor, VERSION, pickNoticeItems, noticeText, buildAction, deskNoticeText, deskButtonMessages } from './daily-obvious-check.mjs'
 
 let failed = 0
 const check = (name, ok, detail = '') => {
@@ -218,6 +218,51 @@ check('範囲：1/5 は前年 12/1 から', windowFor('2027-01-05').from === '20
   const tm = noticeText(many.slice(0, 10), many.slice(10), '2026-12-15')
   check('お知らせ：多いときは15件まで・5000文字未満', tm.includes('ほか 25件') && tm.length < 5000, String(tm.length))
 }
+// 開発窓口のボタン（--notify-desk・2026-12-18）
+{
+  const plan = { id: 'p1', child_id: 'c1', unit_id: U1, is_active: true, start_date: '2026-04-01', end_date: null,
+    day_of_week: [4], service_start_time: '14:30:00', service_end_time: '16:30:00' } // 12/3 は木曜
+  const d = base()
+  d.attendance.push(att({ id: 'aaaaaaaa-time', service_start_time: '14:30:00' }))
+  d.plans.push(plan)
+  const [i] = run(d).filter((x) => x.rule === 'time-missing')
+  const a = buildAction(i, d, '2026-12-15')
+  check('ボタン：時間が空で計画が1つ → 計画の時間にする', a?.type === 'set_service_time' && a.start === '14:30:00' && a.end === '16:30:00', JSON.stringify(a))
+  check('ボタン：知らせたときの値を持つ', a?.expected?.updated_at === '2026-12-03T00:00:00Z')
+
+  const d2 = base()
+  d2.attendance.push(att({ id: 'aaaaaaaa-man', service_start_time: '14:30:00' }))
+  d2.plans.push(plan)
+  d2.basicRecords.push({ child_id: 'c1', unit_id: U1, date: '2026-12-03', is_checked: true, billing_start_time: '14:30:00', billing_end_time: null })
+  const items2 = run(d2).filter((x) => x.rule === 'time-missing')
+  check('ボタン：請求の手入力の時刻があればボタンなし', items2.every((x) => buildAction(x, d2, '2026-12-15') === null))
+
+  const d3 = base()
+  d3.attendance.push(att({ id: 'aaaaaaaa-two', service_start_time: '14:30:00' }))
+  d3.plans.push(plan, { ...plan, id: 'p2', service_start_time: '15:00:00' })
+  const [i3] = run(d3).filter((x) => x.rule === 'time-missing')
+  check('ボタン：計画の時間が2つに分かれたらボタンなし', buildAction(i3, d3, '2026-12-15') === null)
+
+  const d4 = base()
+  d4.attendance.push(att({ id: 'aaaaaaaa-sch', status: 'scheduled' }))
+  const [i4] = run(d4).filter((x) => x.rule === 'past-scheduled')
+  check('ボタン：過ぎた日の予定 → 欠席にする', buildAction(i4, d4, '2026-12-15')?.type === 'mark_absent')
+
+  const d5 = base()
+  d5.contacts.push({ id: 'cccccccc-1', child_id: 'c1', date: '2026-12-15', status: 'absent', approval_status: 'pending', is_new: true, reported_at: '2026-12-14T22:00:00Z', apply_error: null })
+  d5.contacts.push({ id: 'cccccccc-2', child_id: 'c2', date: '2026-12-16', status: 'attending', approval_status: 'pending', is_new: true, reported_at: '2026-12-14T23:00:00Z', apply_error: null })
+  const acts = run(d5).filter((x) => x.rule === 'contact-waiting').map((x) => buildAction(x, d5, '2026-12-15')?.type).sort().join(',')
+  check('ボタン：欠席の連絡は欠席として記録・利用の連絡は承認', acts === 'approve_contact,confirm_absent_contact', acts)
+
+  const rows = [{ no: 1, item: i, action: a, id: '11111111-1111-1111-1111-111111111111' }, { no: 2, item: i4, action: null }]
+  const text = deskNoticeText(rows, 2, 2, '2026-12-15')
+  check('文面：番号と返事のしかたが入る', text.includes('1. ') && text.includes('2. ') && text.includes('3番は14:30〜16:30にしてください'))
+  const flex = deskButtonMessages(rows)
+  const btn = flex[0]?.contents?.contents?.[0]?.footer?.contents?.[0]?.action
+  check('ボタン：ボタンのある件だけ吹き出しにする', flex.length === 1 && flex[0].contents.contents.length === 1)
+  check('ボタン：postback は chk|id|y', btn?.data === 'chk|11111111-1111-1111-1111-111111111111|y' && btn.label.length <= 20, JSON.stringify(btn))
+}
+
 check(`版 ${VERSION}`, VERSION === 2)
 
 console.log(failed ? `\n${failed}件 NG` : '\nすべて OK')

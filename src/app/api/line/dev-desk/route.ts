@@ -12,6 +12,7 @@ import {
 } from '@/lib/dev-desk/line'
 import { triageMessage, type DevDeskKind, type TriageResult } from '@/lib/dev-desk/triage'
 import { receivedMessage } from '@/lib/dev-desk/messages'
+import { handleCheckPostback, parseCheckPostback } from '@/lib/dev-desk/check-actions'
 import {
   bumpItem,
   createItem,
@@ -40,7 +41,10 @@ import {
 
 type LineEvent = {
   type: string
+  webhookEventId?: string
   replyToken?: string
+  /** 毎朝の点検のお知らせのボタン（chk|<id>|y／n） */
+  postback?: { data?: string }
   source?: { type?: string; userId?: string }
   message?: { id: string; type: string; text?: string; fileName?: string }
 }
@@ -90,7 +94,7 @@ async function handleEvent(admin: SupabaseClient, event: LineEvent) {
   const lineUserId = event.source?.userId
   // 1対1だけ受ける（グループに入れられても反応しない）
   if (!lineUserId || event.source?.type !== 'user') return
-  if (event.type !== 'follow' && event.type !== 'message') return
+  if (event.type !== 'follow' && event.type !== 'message' && event.type !== 'postback') return
 
   const member = await findOrCreateMember(admin, lineUserId, () => getDisplayName(lineUserId))
   if (!member) return
@@ -103,6 +107,7 @@ async function handleEvent(admin: SupabaseClient, event: LineEvent) {
   }
 
   await touchMember(admin, member.id)
+  if (event.type === 'postback') return handlePostback(admin, member, event)
   // 登録していない人・止めた人には返事をしない。届いた中身も残さない
   if (member.status !== 'active' || !event.message || !event.replyToken) return
 
@@ -125,6 +130,31 @@ async function handleEvent(admin: SupabaseClient, event: LineEvent) {
 }
 
 type Reply = (text: string, itemId?: string | null) => Promise<void>
+
+/**
+ * 毎朝の点検のお知らせの「変更する／変更しない」ボタン（@/lib/dev-desk/check-actions）。
+ * 押したことと返事を、やり取りの記録にも残す。
+ */
+async function handlePostback(admin: SupabaseClient, member: DevDeskMember, event: LineEvent) {
+  if (member.status !== 'active' || !event.replyToken) return
+  const parsed = parseCheckPostback(event.postback?.data ?? '')
+  if (!parsed) return
+  await saveIncoming(admin, {
+    member_id: member.id,
+    kind: 'text',
+    text: `（ボタン：${parsed.yes ? '変更する' : '変更しない'}）`,
+    line_message_id: `postback:${event.webhookEventId ?? `${parsed.id}:${Date.now()}`}`,
+  })
+  const text = await handleCheckPostback(admin, {
+    id: parsed.id,
+    yes: parsed.yes,
+    memberId: member.id,
+    isApprover: member.is_approver,
+    memberLabel: member.label,
+  })
+  await replyText(event.replyToken, text)
+  await saveOutgoing(admin, { member_id: member.id, text, sender: 'bot' })
+}
 
 async function handleText(
   admin: SupabaseClient,

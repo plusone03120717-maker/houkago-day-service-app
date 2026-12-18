@@ -13,6 +13,7 @@
  *   node desk.mjs start R-004                          承認ずみの件を「作っている」にする
  *   node desk.mjs cancel R-004 [--note "…"]            取り消し（出した人には送らない）
  *   node desk.mjs notice R-004                         Muse に渡す知らせの文だけを出す（個人情報なし）
+ *   node desk.mjs checks [--date 2026-12-18]           毎朝の出席の点検で知らせた件（番号・中身・ボタンの結果・直す対象の id）
  *
  * 文は --file（UTF-8 のファイル）で渡す。シェルの引用符で日本語や改行が崩れないようにするため。
  */
@@ -100,7 +101,7 @@ async function main() {
       if (item.result) console.log(`\n--- 結果 ---\n${item.result}`)
       console.log('\n--- やり取り（古い順） ---')
       for (const m of msgs) {
-        const from = m.direction === 'in' ? who(item) : m.sender === 'claude_code' ? 'パソコンの Claude' : m.sender === 'owner' ? '大石彰人' : 'Bot'
+        const from = m.direction === 'in' ? who(item) : m.sender === 'claude_code' ? 'パソコンの Claude' : m.sender === 'owner' ? '大石彰人' : m.sender === 'check' ? '毎朝の点検' : 'Bot'
         const body = m.kind === 'text' ? m.text : `（${m.kind === 'image' ? '画像' : m.kind === 'file' ? 'ファイル' : 'その他'}${m.storage_path ? `: ${m.storage_path}` : ''}）`
         console.log(`[${jst(m.created_at)}] ${from}: ${body}`)
       }
@@ -199,6 +200,28 @@ async function main() {
         decided_note: typeof flags.note === 'string' ? flags.note : null,
       })
       console.log(`${itemCode(item.item_no)} を取り消しにしました`)
+      return
+    }
+    case 'checks': {
+      // 「3番は14:30〜16:30にして」のような返事が来たとき、何番がどの記録かを調べる
+      let date = typeof flags.date === 'string' ? flags.date : null
+      if (!date) {
+        const last = await api.get('dev_desk_check_items?select=notice_date&order=notice_date.desc&limit=1')
+        if (!last.length) return console.log('まだ点検のお知らせはありません')
+        date = last[0].notice_date
+      }
+      const rows = await api.get(
+        `dev_desk_check_items?notice_date=eq.${date}&select=no,check_id,rule,record_table,record_id,summary,action,status,result,decided_at,dev_desk_members!dev_desk_check_items_member_id_fkey(label)&order=no.asc`
+      )
+      console.log(`# ${date} の出席の点検のお知らせ（${rows.length}件）`)
+      for (const r of rows) {
+        console.log(`
+${r.no}番  [${r.status}]  ${r.rule}  （${r.dev_desk_members?.label ?? ''}さんへ）`)
+        console.log(r.summary)
+        console.log(`記録の id：${r.check_id}` + (r.action ? `  ボタン：${r.action.label}（${r.action.type}）` : ''))
+        if (r.record_table) console.log(`${r.record_table}.id = ${r.record_id}`)
+        if (r.result) console.log(`結果：${r.result}（${jst(r.decided_at)}）`)
+      }
       return
     }
     default:
