@@ -40,10 +40,17 @@ export async function sendOwnerReply(
   }
 
   const full = OWNER_REPLY_PREFIX + text
-  if (!(await pushText(m.line_user_id, full))) return { ok: false, error: 'LINE に送れませんでした' }
-  const { error } = await admin
-    .from('dev_desk_messages')
-    .insert({ member_id: m.id, item_id: itemId, direction: 'out', kind: 'text', text: full, sender: 'owner' })
+  const sent = await pushText(m.line_user_id, full)
+  if (sent === false) return { ok: false, error: 'LINE に送れませんでした' }
+  const { error } = await admin.from('dev_desk_messages').insert({
+    member_id: m.id,
+    item_id: itemId,
+    direction: 'out',
+    kind: 'text',
+    text: full,
+    sender: 'owner',
+    line_message_id: sent,
+  })
   if (error) return { ok: false, error: `LINE には送りましたが、記録に失敗しました：${error.message}` }
   if (itemId) {
     await admin.from('dev_desk_items').update({ updated_at: new Date().toISOString() }).eq('id', itemId)

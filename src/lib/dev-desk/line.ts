@@ -55,8 +55,20 @@ export function splitForLine(text: string): string[] {
   return parts
 }
 
-/** 届いたメッセージに返事をする（返信は無料。プッシュの数に入らない） */
-export async function replyText(replyToken: string, text: string): Promise<boolean> {
+/**
+ * 送った文の LINE のメッセージ ID（複数に分けたときは空白でつなぐ）。
+ * 相手が LINE の「リプライ」でこの文を引用すると、Webhook に同じ ID が届くので、どの文への返事かがわかる。
+ */
+export type SentIds = string | null
+
+async function sentIds(res: Response): Promise<SentIds> {
+  const json = (await res.json().catch(() => null)) as { sentMessages?: { id?: string }[] } | null
+  const ids = (json?.sentMessages ?? []).map((m) => m.id).filter((id): id is string => !!id)
+  return ids.length ? ids.join(' ') : null
+}
+
+/** 届いたメッセージに返事をする（返信は無料。プッシュの数に入らない）。送れなければ false */
+export async function replyText(replyToken: string, text: string): Promise<SentIds | false> {
   const token = devDeskToken()
   if (!token) return false
   const res = await fetch(REPLY_API, {
@@ -67,12 +79,15 @@ export async function replyText(replyToken: string, text: string): Promise<boole
       messages: splitForLine(text).map((t) => ({ type: 'text', text: t })),
     }),
   })
-  if (!res.ok) console.error('dev-desk: 返信に失敗', res.status, await res.text())
-  return res.ok
+  if (!res.ok) {
+    console.error('dev-desk: 返信に失敗', res.status, await res.text())
+    return false
+  }
+  return sentIds(res)
 }
 
 /** こちらから送る（月の無料の数に入る。PC の Claude Code の答え・完了の報告に使う） */
-export async function pushText(lineUserId: string, text: string): Promise<boolean> {
+export async function pushText(lineUserId: string, text: string): Promise<SentIds | false> {
   const token = devDeskToken()
   if (!token) return false
   const res = await fetch(PUSH_API, {
@@ -83,8 +98,11 @@ export async function pushText(lineUserId: string, text: string): Promise<boolea
       messages: splitForLine(text).map((t) => ({ type: 'text', text: t })),
     }),
   })
-  if (!res.ok) console.error('dev-desk: プッシュに失敗', res.status, await res.text())
-  return res.ok
+  if (!res.ok) {
+    console.error('dev-desk: プッシュに失敗', res.status, await res.text())
+    return false
+  }
+  return sentIds(res)
 }
 
 /** LINE のプロフィールの名前（登録のときに、だれかを見分ける手がかり） */

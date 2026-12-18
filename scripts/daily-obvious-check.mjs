@@ -697,9 +697,13 @@ async function notifyDesk({ env, name, dryRun, items, prev, today, atText, data 
       await rest('PATCH', `dev_desk_check_items?notice_date=eq.${today}&status=eq.open`, { status: 'superseded', result: why })
       throw new Error(why)
     }
+    // 送った文とボタンの LINE の ID を残す（友美さんが LINE のリプライで引用したとき、このお知らせへの返事とわかるように）
+    const sent = await res.json().catch(() => null)
+    const sentIds = (sent?.sentMessages ?? []).map((m) => m.id).filter(Boolean)
     await rest('POST', 'dev_desk_messages', {
       member_id: member.id, direction: 'out', kind: 'text', sender: 'check',
       text: text + (messages.length > 1 ? `\n（ボタン ${rows.filter((r) => r.action).length}件）` : ''),
+      line_message_id: sentIds.length ? sentIds.join(' ') : null,
     })
     return {
       ...base, status: 'sent', text, buttons: rows.filter((r) => r.action).map((r) => `${r.no}番：${r.action.label}`),

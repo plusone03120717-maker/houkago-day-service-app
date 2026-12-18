@@ -142,6 +142,8 @@ export async function saveIncoming(
     text?: string | null
     storage_path?: string | null
     line_message_id: string
+    /** LINE の「リプライ」で引用した文（こちらの記録にあるもの） */
+    quoted_message_id?: string | null
   }
 ): Promise<string | null> {
   const { data, error } = await admin
@@ -158,7 +160,14 @@ export async function saveIncoming(
 
 export async function saveOutgoing(
   admin: SupabaseClient,
-  row: { member_id: string; item_id?: string | null; text: string; sender: 'bot' | 'claude_code' }
+  row: {
+    member_id: string
+    item_id?: string | null
+    text: string
+    sender: 'bot' | 'claude_code'
+    /** LINE が返した送った文の ID（リプライで引用されたとき、どの文かを探すため） */
+    line_message_id?: string | null
+  }
 ) {
   await admin.from('dev_desk_messages').insert({ ...row, direction: 'out', kind: 'text' })
 }
@@ -226,4 +235,51 @@ export async function unassignedAttachments(
     .is('item_id', null)
     .gte('created_at', since)
   return ((data ?? []) as { id: string }[]).map((m) => m.id)
+}
+
+export type QuotedMessage = {
+  id: string
+  direction: 'in' | 'out'
+  kind: string
+  text: string | null
+  itemCode: string | null
+  itemStatus: string | null
+}
+
+/**
+ * LINE の「リプライ」で引用された文を、この人のやり取りの記録から探す。
+ * こちらが送った文は、送ったときに LINE が返した ID を line_message_id に（複数なら空白でつないで）残している。
+ * 記録より前の文（ID を残していなかった頃の文）は見つからない。
+ */
+export async function findQuotedMessage(
+  admin: SupabaseClient,
+  memberId: string,
+  quotedLineId: string | undefined
+): Promise<QuotedMessage | null> {
+  if (!quotedLineId || !/^\d{1,40}$/.test(quotedLineId)) return null
+  const { data } = await admin
+    .from('dev_desk_messages')
+    .select('id, direction, kind, text, line_message_id, dev_desk_items(item_no, status)')
+    .eq('member_id', memberId)
+    .or(`line_message_id.eq.${quotedLineId},line_message_id.like.*${quotedLineId}*`)
+    .order('created_at', { ascending: false })
+    .limit(5)
+  const rows = (data ?? []) as unknown as {
+    id: string
+    direction: 'in' | 'out'
+    kind: string
+    text: string | null
+    line_message_id: string | null
+    dev_desk_items: { item_no: number; status: string } | null
+  }[]
+  const row = rows.find((r) => (r.line_message_id ?? '').split(' ').includes(quotedLineId))
+  if (!row) return null
+  return {
+    id: row.id,
+    direction: row.direction,
+    kind: row.kind,
+    text: row.text,
+    itemCode: row.dev_desk_items ? itemCode(row.dev_desk_items.item_no) : null,
+    itemStatus: row.dev_desk_items?.status ?? null,
+  }
 }
