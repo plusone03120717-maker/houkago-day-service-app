@@ -9,9 +9,15 @@
  *   node scripts/daily-obvious-check.mjs --out <JSON> --notify-line 成瀬友美
  *                                                              … まだ直っていない「急ぎ」をすべて、その職員へスタッフ用の公式 LINE で知らせる
  *   … --notify-line 成瀬友美 --notify-dry-run                   … 送らずに、送る文面だけを出す（試し用）
+ *   node scripts/daily-obvious-check.mjs --out <JSON> --notify-desk 成瀬友美
+ *                                                              … 同じ急ぎを、開発窓口の公式 LINE で番号つきで知らせる（2026-12-18 から本番はこちら）。
+ *                                                                直し方が1つに決まる件には「変更する／変更しない」のボタンを付ける
+ *                                                                （押したら Cloudflare の Webhook が直す・src/lib/dev-desk/check-actions.ts）。
+ *                                                                --notify-dry-run で、送らずに文面とボタンだけを出す
  *
- * 本番は読むだけで、データは一切書き換えない。AI は使わず、決まった条件に当たるものだけを出す。
- * 外へ送るのは --notify-line を付けたときの LINE の1通だけ（2026-12-15 依頼主「明確な問題があったら
+ * 本番のデータ（出席・連絡など）は読むだけで書き換えない。AI は使わず、決まった条件に当たるものだけを出す。
+ * --notify-desk のときだけ、知らせた件を dev_desk_check_items に、送った文を dev_desk_messages に書く。
+ * 外へ送るのは --notify-line／--notify-desk を付けたときの LINE の1通だけ（2026-12-15 依頼主「明確な問題があったら
  * 公式アカウントの LINE で成瀬友美さんに知らせて」「対応していないものはすべて報告するように」）。
  * 直っていない急ぎは直るまで毎回入れる。初めてのものと前から残るものは、JSON の notice.notifiedIds で見分ける。
  *
@@ -508,10 +514,221 @@ async function notify({ env, name, dryRun, items, prev, today, atText }) {
   }
 }
 
+// ───────── 開発窓口のボタン（--notify-desk） ─────────
+/**
+ * 直し方が1つに決まる件に付けるボタンの中身。決まらない件は null（文だけで知らせる）。
+ * 押したときは src/lib/dev-desk/check-actions.ts が、知らせたときの値（expected）と今の値を比べてから直す。
+ *   past-scheduled                 … 欠席にする
+ *   time-missing・time-reversed     … 過ぎた日の出席で、その日に使う利用スケジュールの時間が1つに決まり、
+ *                                    請求の手入力の時刻がないとき：その時間にする
+ *   contact-waiting（利用）         … 承認する（スタッフ LINE の承認と同じ割り振り）
+ *   contact-waiting（欠席）         … 欠席として記録する（利用連絡の画面の既定と同じ）
+ *   contact-not-applied（利用）     … もう一度反映する
+ */
+export function buildAction(item, data, today) {
+  if (['past-scheduled', 'time-missing', 'time-reversed'].includes(item.rule)) {
+    const a = data.attendance.find((x) => x.id === item.recordId)
+    if (!a) return null
+    const expected = { status: a.status, updated_at: a.updated_at ?? null }
+    if (item.rule === 'past-scheduled') {
+      return { type: 'mark_absent', label: '欠席にする', desc: '欠席にします', attendanceId: a.id, expected }
+    }
+    if (a.status !== 'attended' || a.date >= today) return null
+    const rec = (data.basicRecords ?? []).find((r) => r.child_id === a.child_id && r.unit_id === a.unit_id && r.date === a.date)
+    if (rec && (has(rec.billing_start_time) || has(rec.billing_end_time))) return null
+    const times = new Set()
+    for (const p of data.plans ?? []) {
+      if (p.child_id !== a.child_id || p.unit_id !== a.unit_id || !p.is_active) continue
+      if (a.date < p.start_date || (p.end_date && a.date > p.end_date)) continue
+      if (!(p.day_of_week ?? []).includes(dow(a.date))) continue
+      if (has(p.service_start_time) && has(p.service_end_time) && mins(p.service_start_time) < mins(p.service_end_time)) {
+        times.add(`${p.service_start_time.slice(0, 5)}|${p.service_end_time.slice(0, 5)}`)
+      }
+    }
+    if (times.size !== 1) return null
+    const [start, end] = [...times][0].split('|')
+    return {
+      type: 'set_service_time', label: `${hm(start)}〜${hm(end)}にする`,
+      desc: `利用スケジュールの時間（${hm(start)}〜${hm(end)}）を入れます`,
+      attendanceId: a.id, start: `${start}:00`, end: `${end}:00`, expected,
+      basicRecord: { childId: a.child_id, unitId: a.unit_id, date: a.date },
+    }
+  }
+  if (item.rule === 'contact-waiting' || item.rule === 'contact-not-applied') {
+    const c = (data.contacts ?? []).find((x) => x.id === item.recordId)
+    if (!c) return null
+    const expected = { reported_at: c.reported_at ?? null }
+    if (item.rule === 'contact-waiting') {
+      return c.status === 'absent'
+        ? { type: 'confirm_absent_contact', label: '欠席として記録する', desc: '欠席の連絡を確認して、欠席として記録します', contactId: c.id, expected }
+        : { type: 'approve_contact', label: '承認する', desc: '利用の連絡を承認します（パソコンの承認画面と同じ割り振り）', contactId: c.id, expected }
+    }
+    if (c.status !== 'attending') return null
+    return {
+      type: 'reapply_contact', label: 'もう一度反映する', desc: '承認したときの割り振りで、予定にもう一度反映します',
+      contactId: c.id, expected: { ...expected, apply_error: c.apply_error ?? null },
+    }
+  }
+  return null
+}
+
+/** 番号つきの文面。rows は { no, item, action } */
+export function deskNoticeText(rows, total, freshCount, today) {
+  const lines = [
+    `【放デイ 出席の点検】${md(today)}`,
+    `まだ直っていない急ぎの入れ間違いが ${total}件 あります` + (freshCount && freshCount < total ? `（うち初めてのお知らせ ${freshCount}件）。` : '。'),
+  ]
+  for (const { no, item, action } of rows) {
+    lines.push('', `${no}. ${md(item.date)} ${item.unit ? item.unit + ' ' : ''}${item.child || ''}`.trimEnd())
+    lines.push(item.what)
+    lines.push(`→ ${item.fix}`)
+    if (action) lines.push(`［ボタン：${action.label}］`)
+  }
+  if (total > rows.length) lines.push('', `ほか ${total - rows.length}件（アプリで確認してください）`)
+  lines.push(
+    '',
+    'ボタンの付いた件は、下のボタンで直せます。',
+    'ボタンのない件も、「3番は14:30〜16:30にしてください」のように返事をすると、パソコンの Claude が直します。',
+    '直っていないものは、直るまで毎朝お知らせします。',
+    `${APP_URL}/attendance`
+  )
+  return lines.join('\n').slice(0, 4900)
+}
+
+/** ボタンの吹き出し（Flex のカルーセル。1つに12件まで） */
+export function deskButtonMessages(rows) {
+  const bubbles = rows
+    .filter((r) => r.action && r.id)
+    .map(({ no, item, action, id }) => ({
+      type: 'bubble',
+      size: 'kilo',
+      body: {
+        type: 'box', layout: 'vertical', spacing: 'sm',
+        contents: [
+          { type: 'text', text: `${no}番 ${md(item.date)} ${item.child || ''}`.trim(), weight: 'bold', size: 'sm', wrap: true },
+          { type: 'text', text: item.what.slice(0, 160), size: 'xs', color: '#555555', wrap: true },
+          { type: 'text', text: `「変更する」で${action.desc}`, size: 'xs', color: '#0b7a3e', wrap: true },
+        ],
+      },
+      footer: {
+        type: 'box', layout: 'vertical', spacing: 'sm',
+        contents: [
+          { type: 'button', style: 'primary', height: 'sm',
+            action: { type: 'postback', label: action.label.slice(0, 20), data: `chk|${id}|y`, displayText: `${no}番：${action.label}` } },
+          { type: 'button', style: 'secondary', height: 'sm',
+            action: { type: 'postback', label: '変更しない', data: `chk|${id}|n`, displayText: `${no}番：変更しない` } },
+        ],
+      },
+    }))
+  const out = []
+  for (let i = 0; i < bubbles.length && out.length < 4; i += 12) {
+    const part = bubbles.slice(i, i + 12)
+    out.push({ type: 'flex', altText: `出席の点検：ボタンで直せる件が${part.length}件あります`, contents: { type: 'carousel', contents: part } })
+  }
+  return out
+}
+
+/**
+ * まだ直っていない急ぎを、開発窓口の LINE で番号つきで知らせる。失敗しても点検そのものは止めない。
+ * 「変更しない」を押した件（dev_desk_check_items.status = declined）は、もう知らせない。
+ * 前に知らせた件のボタンは、新しいお知らせを出すときに効かなくする（superseded）。
+ */
+async function notifyDesk({ env, name, dryRun, items, prev, today, atText, data }) {
+  const URL_ = env.NEXT_PUBLIC_SUPABASE_URL
+  const KEY = env.SUPABASE_SERVICE_ROLE_KEY
+  const H = { apikey: KEY, Authorization: `Bearer ${KEY}`, 'Content-Type': 'application/json' }
+  const rest = async (method, path, body, prefer) => {
+    const r = await fetch(`${URL_}/rest/v1/${path}`, {
+      method, headers: { ...H, ...(prefer ? { Prefer: prefer } : {}) }, body: body ? JSON.stringify(body) : undefined,
+    })
+    if (!r.ok) throw new Error(`${method} ${path.split('?')[0]}: ${r.status} ${(await r.text()).slice(0, 200)}`)
+    const t = await r.text()
+    return t ? JSON.parse(t) : null
+  }
+  const base = { to: name, via: 'dev-desk', atText, freshIds: [], stillIds: [] }
+  try {
+    const declined = new Set((await rest('GET', 'dev_desk_check_items?status=eq.declined&select=check_id')).map((r) => r.check_id))
+    const picked = pickNoticeItems(items.filter((i) => !declined.has(i.id)), prev)
+    const fresh = picked.fresh
+    const still = picked.still
+    const all = [...fresh, ...still]
+    const kept = still.map((i) => i.id)
+    Object.assign(base, { freshIds: fresh.map((i) => i.id), stillIds: kept, declinedIds: [...declined] })
+
+    const norm = (s) => String(s ?? '').replace(/[\s　]/g, '')
+    const members = (await rest('GET', 'dev_desk_members?status=eq.active&select=id,label,line_user_id')).filter((m) => norm(m.label) === norm(name))
+    if (members.length !== 1) throw new Error(`開発窓口に「${name}」さんが${members.length ? '2人以上' : '登録されていません'}`)
+    const member = members[0]
+
+    const shown = all.slice(0, NOTICE_MAX_ITEMS)
+    const todays = dryRun ? [] : await rest('GET', `dev_desk_check_items?notice_date=eq.${today}&select=no`)
+    const startNo = todays.reduce((m, r) => Math.max(m, r.no), 0) + 1
+    let rows = shown.map((item, i) => ({ no: startNo + i, item, action: buildAction(item, data, today) }))
+    if (!all.length) {
+      if (!dryRun) await rest('PATCH', 'dev_desk_check_items?status=eq.open', { status: 'superseded' })
+      return { ...base, status: 'nothing', notifiedIds: [] }
+    }
+    const text = deskNoticeText(rows, all.length, fresh.length, today)
+    if (dryRun) {
+      return { ...base, status: 'dry_run', text, buttons: rows.filter((r) => r.action).map((r) => `${r.no}番：${r.action.label}`), notifiedIds: kept }
+    }
+
+    // 前のお知らせのボタンを効かなくしてから、今回の件を残す
+    await rest('PATCH', 'dev_desk_check_items?status=eq.open', { status: 'superseded' })
+    const inserted = await rest('POST', 'dev_desk_check_items', rows.map((r) => ({
+      notice_date: today, no: r.no, member_id: member.id, check_id: r.item.id, rule: r.item.rule,
+      record_table: r.item.table ?? null, record_id: r.item.recordId ?? null,
+      summary: `${md(r.item.date)} ${r.item.unit ?? ''} ${r.item.child ?? ''}：${r.item.what} → ${r.item.fix}`.replace(/\s+/g, ' '),
+      action: r.action,
+    })), 'return=representation')
+    const idByNo = new Map(inserted.map((r) => [r.no, r.id]))
+    rows = rows.map((r) => ({ ...r, id: idByNo.get(r.no) }))
+
+    const token = env.LINE_DEV_DESK_CHANNEL_ACCESS_TOKEN
+    if (!token) throw new Error('LINE_DEV_DESK_CHANNEL_ACCESS_TOKEN が .env.local にありません')
+    const messages = [{ type: 'text', text }, ...deskButtonMessages(rows)]
+    const res = await fetch(LINE_PUSH_API, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to: member.line_user_id, messages }),
+    })
+    if (!res.ok) {
+      const why = `LINE の送信に失敗（${res.status} ${(await res.text()).slice(0, 200)}）`
+      await rest('PATCH', `dev_desk_check_items?notice_date=eq.${today}&status=eq.open`, { status: 'superseded', result: why })
+      throw new Error(why)
+    }
+    await rest('POST', 'dev_desk_messages', {
+      member_id: member.id, direction: 'out', kind: 'text', sender: 'check',
+      text: text + (messages.length > 1 ? `\n（ボタン ${rows.filter((r) => r.action).length}件）` : ''),
+    })
+    return {
+      ...base, status: 'sent', text, buttons: rows.filter((r) => r.action).map((r) => `${r.no}番：${r.action.label}`),
+      notifiedIds: [...kept, ...fresh.map((i) => i.id)],
+    }
+  } catch (e) {
+    return { ...base, status: 'failed', error: e instanceof Error ? e.message : String(e), notifiedIds: base.stillIds ?? [] }
+  }
+}
+
 // ───────── 本番から読む ─────────
+/**
+ * 鍵は .env.local から読む。見回り用の作業用コピー（C:/houkago-desk-runner）には .env.local がないので、
+ * 環境変数 HOUKAGO_ENV → このスクリプトの1つ上 → F: の作業フォルダの順に探す。
+ */
+function envPath() {
+  const candidates = [
+    process.env.HOUKAGO_ENV,
+    new URL('../.env.local', import.meta.url),
+    'F:/放課後デイサービス管理アプリ/.env.local',
+  ].filter(Boolean)
+  const hit = candidates.find((c) => existsSync(c))
+  if (!hit) throw new Error('.env.local が見つかりません')
+  return hit
+}
+
 function readEnv() {
   return Object.fromEntries(
-    readFileSync(new URL('../.env.local', import.meta.url), 'utf8')
+    readFileSync(envPath(), 'utf8')
       .split(/\r?\n/)
       .filter((l) => l.includes('=') && !l.startsWith('#'))
       .map((l) => {
@@ -599,7 +816,12 @@ async function main() {
     changes,
   }
   const notifyName = arg('--notify-line')
-  if (notifyName) {
+  const deskName = arg('--notify-desk')
+  if (deskName) {
+    result.notice = await notifyDesk({
+      env: readEnv(), name: deskName, dryRun: process.argv.includes('--notify-dry-run'), items, prev, today, atText, data,
+    })
+  } else if (notifyName) {
     result.notice = await notify({
       env: readEnv(), name: notifyName, dryRun: process.argv.includes('--notify-dry-run'), items, prev, today, atText,
     })
@@ -618,14 +840,20 @@ async function main() {
   }
   const n = result.notice
   if (n) {
+    const via = n.via === 'dev-desk' ? '開発窓口の LINE' : 'LINE'
     const label = {
-      sent: `${n.to}さんへ LINE で急ぎ ${n.freshIds.length + n.stillIds.length}件を知らせた（初めて ${n.freshIds.length}件・前から ${n.stillIds.length}件）`,
+      sent: `${n.to}さんへ${via}で急ぎ ${n.freshIds.length + n.stillIds.length}件を知らせた（初めて ${n.freshIds.length}件・前から ${n.stillIds.length}件）` +
+        (n.buttons?.length ? `。ボタン ${n.buttons.length}件（${n.buttons.join('・')}）` : '') +
+        (n.declinedIds?.length ? `。「変更しない」が押された ${n.declinedIds.length}件は知らせていない` : ''),
       nothing: `直っていない急ぎがないので、${n.to}さんへの LINE は送っていない`,
       dry_run: `試し（送っていない）。${n.to}さんへ送る文面：`,
       failed: `${n.to}さんへの LINE が送れなかった（${n.error}）。次の回にもう一度知らせる`,
     }[n.status]
     console.log(`## LINE のお知らせ：${label}`)
-    if (n.status === 'dry_run') console.log(n.text)
+    if (n.status === 'dry_run') {
+      console.log(n.text)
+      if (n.buttons?.length) console.log(`（ボタン：${n.buttons.join('・')}）`)
+    }
   }
 }
 

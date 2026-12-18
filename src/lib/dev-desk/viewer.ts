@@ -276,7 +276,7 @@ export const KIND_LABEL: Record<string, string> = {
 
 /** だれが書いたか（out のとき） */
 export function senderLabel(sender: string | null): string {
-  return sender === 'claude_code' ? 'パソコンの Claude' : sender === 'owner' ? '大石彰人' : 'Bot'
+  return sender === 'claude_code' ? 'パソコンの Claude' : sender === 'owner' ? '大石彰人' : sender === 'check' ? '毎朝の点検' : 'Bot'
 }
 
 export const MEMBER_STATUS_LABEL: Record<string, string> = {
