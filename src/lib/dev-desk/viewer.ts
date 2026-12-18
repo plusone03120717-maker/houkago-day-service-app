@@ -56,6 +56,8 @@ export type ViewerMessage = {
   /** どの件のやり取りか（件にならなかったものは null） */
   itemCode: string | null
   fileUrl: string | null
+  /** LINE のリプライで引用した文（の短い抜き出し）。引用していなければ null */
+  quoted: string | null
 }
 
 /** やり取りの画面の一覧の1行（窓口に友だち追加した人ごと） */
@@ -149,7 +151,8 @@ export async function getViewerItem(admin: SupabaseClient, code: string): Promis
   }
 }
 
-const MESSAGE_COLUMNS = 'direction, kind, text, sender, storage_path, created_at, dev_desk_items(item_no)'
+const MESSAGE_COLUMNS =
+  'direction, kind, text, sender, storage_path, created_at, dev_desk_items(item_no), quoted:quoted_message_id(kind, text)'
 
 type MessageRow = {
   direction: 'in' | 'out'
@@ -159,6 +162,14 @@ type MessageRow = {
   storage_path: string | null
   created_at: string
   dev_desk_items: { item_no: number } | null
+  quoted: { kind: string; text: string | null } | null
+}
+
+function quotedSnippet(q: MessageRow['quoted']): string | null {
+  if (!q) return null
+  if (q.kind !== 'text') return q.kind === 'image' ? '（画像）' : '（ファイル）'
+  const t = (q.text ?? '').replace(/\s+/g, ' ').trim()
+  return t.length > 60 ? `${t.slice(0, 60)}…` : t
 }
 
 /** 画像・ファイルの URL は1時間だけ開ける（バケットは非公開のまま） */
@@ -177,6 +188,7 @@ async function toViewerMessages(admin: SupabaseClient, rows: MessageRow[]): Prom
     createdAt: m.created_at,
     itemCode: m.dev_desk_items ? itemCode(m.dev_desk_items.item_no) : null,
     fileUrl: m.storage_path ? (urls.get(m.storage_path) ?? null) : null,
+    quoted: quotedSnippet(m.quoted),
   }))
 }
 

@@ -116,6 +116,9 @@ export function MessageList({
                   : 'bg-green-50 text-gray-900'
             }`}
           >
+            {m.quoted && (
+              <div className="mb-1 border-l-2 border-gray-300 pl-2 text-xs text-gray-500">↩ {m.quoted}</div>
+            )}
             <MessageBody m={m} />
           </div>
           <div className="text-[11px] text-gray-400">
@@ -141,7 +144,7 @@ function MessageBody({ m }: { m: ViewerMessage }) {
     return (
       <a href={m.fileUrl} target="_blank" rel="noreferrer">
         {/* eslint-disable-next-line @next/next/no-img-element -- 署名つきの一時 URL なので next/image を通さない */}
-        <img src={m.fileUrl} alt="送られた画像" className="max-h-64 rounded" />
+        <img src={m.fileUrl} alt={m.direction === 'in' ? '送られた画像' : '送った画像'} className="max-h-64 rounded" />
       </a>
     )
   }

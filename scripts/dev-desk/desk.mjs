@@ -7,6 +7,8 @@
  *   node desk.mjs attachments R-004 [--out DIR]        画像・ファイルを DIR に保存して、置き場所を出す
  *   node desk.mjs reply R-004 --file F [--status S]    LINE で返事を送る（S: investigating / waiting_requester）
  *   node desk.mjs ask R-004 --file F                   聞き返す（返事待ちにする。返事が来ると自動で受付に戻る）
+ *   node desk.mjs image R-004 --image P [--preview Q] [--file F] [--status S] [--days 30]
+ *                                                      画像（PNG・JPEG）を送る。--file の文を画像の前に添える（S は reply と同じか done）
  *   node desk.mjs done R-004 --file F                  答え・結果を送って「済み」にする（送った文を結果にも残す）
  *   node desk.mjs propose R-004 --file F --public "…"  提案を置いて「承認待ち」にし、Muse に渡す知らせの文を出す
  *   node desk.mjs decide R-004 approve|reject [--note "…"]  依頼主の判断を記録して、出した人に知らせる
@@ -16,6 +18,7 @@
  *   node desk.mjs checks [--date 2026-12-18]           毎朝の出席の点検で知らせた件（番号・中身・ボタンの結果・直す対象の id）
  *
  * 文は --file（UTF-8 のファイル）で渡す。シェルの引用符で日本語や改行が崩れないようにするため。
+ * 送る画像は render.mjs（HTML → JPEG）で作れる。
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -28,6 +31,7 @@ import {
   itemCode,
   liffUrl,
   loadEnv,
+  pushImageToRequester,
   pushToRequester,
   setItem,
 } from './lib.mjs'
@@ -55,6 +59,28 @@ function textArg() {
 
 const who = (item) => item.dev_desk_members?.label || item.dev_desk_members?.line_display_name || '（不明）'
 const jst = (iso) => new Date(iso).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' })
+
+const MESSAGE_SELECT = 'direction,kind,text,storage_path,sender,created_at,quoted:quoted_message_id(kind,text)'
+
+function printMessage(item, m) {
+  const from =
+    m.direction === 'in'
+      ? who(item)
+      : m.sender === 'claude_code'
+        ? 'パソコンの Claude'
+        : m.sender === 'owner'
+          ? '大石彰人'
+          : m.sender === 'check'
+            ? '毎朝の点検'
+            : 'Bot'
+  const kindLabel = (k) => (k === 'image' ? '画像' : k === 'file' ? 'ファイル' : 'その他')
+  const body =
+    m.kind === 'text' ? m.text : `（${kindLabel(m.kind)}${m.storage_path ? `: ${m.storage_path}` : ''}）`
+  // LINE のリプライで前の文を引用していたら、何を引用したかも出す（「これを画像にして」の「これ」）
+  const q = m.quoted
+  const quoted = q ? `\n    ↩ 引用: ${q.kind === 'text' ? String(q.text ?? '').replace(/\s+/g, ' ').slice(0, 200) : `（${kindLabel(q.kind)}）`}` : ''
+  console.log(`[${jst(m.created_at)}] ${from}: ${body}${quoted}`)
+}
 
 /** Muse に渡す知らせ。個人情報を入れないため、件名・中身は「公開してよい要約」だけを使う */
 function noticeText(item) {
@@ -87,8 +113,10 @@ async function main() {
     }
     case 'show': {
       const item = await getItem(api, args[0])
-      const msgs = await api.get(
-        `dev_desk_messages?item_id=eq.${item.id}&select=direction,kind,text,storage_path,sender,created_at&order=created_at.asc`
+      const msgs = await api.get(`dev_desk_messages?item_id=eq.${item.id}&select=${MESSAGE_SELECT}&order=created_at.asc`)
+      // 「画像にして」のように、件になる前の Bot の答えを受けた頼みがあるので、件の前のやり取りも出す
+      const before = await api.get(
+        `dev_desk_messages?member_id=eq.${item.member_id}&created_at=lt.${encodeURIComponent(item.created_at)}&or=(item_id.is.null,item_id.neq.${item.id})&select=${MESSAGE_SELECT}&order=created_at.desc&limit=6`
       )
       console.log(`${itemCode(item.item_no)}  ${KIND_LABEL[item.kind] ?? item.kind}  状態: ${STATUS_LABEL[item.status] ?? item.status}`)
       console.log(`件名: ${item.title}`)
@@ -99,17 +127,43 @@ async function main() {
       if (item.proposal_public) console.log(`\n--- 公開してよい要約 ---\n${item.proposal_public}`)
       if (item.decided_note) console.log(`\n--- 判断のメモ ---\n${item.decided_note}`)
       if (item.result) console.log(`\n--- 結果 ---\n${item.result}`)
-      console.log('\n--- やり取り（古い順） ---')
-      for (const m of msgs) {
-        const from = m.direction === 'in' ? who(item) : m.sender === 'claude_code' ? 'パソコンの Claude' : m.sender === 'owner' ? '大石彰人' : m.sender === 'check' ? '毎朝の点検' : 'Bot'
-        const body = m.kind === 'text' ? m.text : `（${m.kind === 'image' ? '画像' : m.kind === 'file' ? 'ファイル' : 'その他'}${m.storage_path ? `: ${m.storage_path}` : ''}）`
-        console.log(`[${jst(m.created_at)}] ${from}: ${body}`)
+      if (before.length) {
+        console.log('\n--- この件の前のやり取り（直近6通・古い順） ---')
+        for (const m of before.reverse()) printMessage(item, m)
       }
+      console.log('\n--- やり取り（古い順） ---')
+      for (const m of msgs) printMessage(item, m)
+      return
+    }
+    case 'image': {
+      const item = await getItem(api, args[0])
+      if (['done', 'cancelled', 'rejected'].includes(item.status)) {
+        throw new Error(`${itemCode(item.item_no)} はもう「${STATUS_LABEL[item.status]}」です`)
+      }
+      if (typeof flags.image !== 'string') throw new Error('--image（送る画像のファイル）を付けてください')
+      const text = typeof flags.file === 'string' || typeof flags.text === 'string' ? textArg() : ''
+      const status = typeof flags.status === 'string' ? flags.status : null
+      if (status && !['investigating', 'waiting_requester', 'done', 'in_progress'].includes(status)) {
+        throw new Error(`--status に使えない値です: ${status}`)
+      }
+      const { imagePath } = await pushImageToRequester(env, api, item, {
+        image: readFileSync(flags.image),
+        preview: typeof flags.preview === 'string' ? readFileSync(flags.preview) : null,
+        text,
+        days: typeof flags.days === 'string' ? Number(flags.days) : undefined,
+      })
+      if (status) {
+        await setItem(api, item, { status, ...(status === 'done' ? { result: text || '（画像を送りました）' } : {}) })
+      }
+      console.log(`${itemCode(item.item_no)} に画像を送りました（${imagePath}）${status ? `（状態: ${STATUS_LABEL[status]}）` : ''}`)
       return
     }
     case 'attachments': {
       const item = await getItem(api, args[0])
-      const msgs = await api.get(`dev_desk_messages?item_id=eq.${item.id}&storage_path=not.is.null&select=storage_path`)
+      // 送られてきたものだけ（こちらが desk image で送った画像は入れない）
+      const msgs = await api.get(
+        `dev_desk_messages?item_id=eq.${item.id}&direction=eq.in&storage_path=not.is.null&select=storage_path`
+      )
       if (!msgs.length) return console.log('添付はありません')
       const out = typeof flags.out === 'string' ? flags.out : join(tmpdir(), 'dev-desk', itemCode(item.item_no))
       mkdirSync(out, { recursive: true })
@@ -225,7 +279,7 @@ ${r.no}番  [${r.status}]  ${r.rule}  （${r.dev_desk_members?.label ?? ''}さ�
       return
     }
     default:
-      console.log(readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1, 17).join('\n'))
+      console.log(readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1, 22).join('\n'))
       process.exit(cmd ? 1 : 0)
   }
 }

@@ -17,6 +17,7 @@ import {
   bumpItem,
   createItem,
   findOrCreateMember,
+  findQuotedMessage,
   linkMessages,
   listOpenItems,
   parseItemCode,
@@ -46,7 +47,8 @@ type LineEvent = {
   /** 毎朝の点検のお知らせのボタン（chk|<id>|y／n） */
   postback?: { data?: string }
   source?: { type?: string; userId?: string }
-  message?: { id: string; type: string; text?: string; fileName?: string }
+  /** quotedMessageId：LINE の「リプライ」で引用した文の ID（文のときだけ） */
+  message?: { id: string; type: string; text?: string; fileName?: string; quotedMessageId?: string }
 }
 
 const NOT_REGISTERED =
@@ -112,13 +114,19 @@ async function handleEvent(admin: SupabaseClient, event: LineEvent) {
   if (member.status !== 'active' || !event.message || !event.replyToken) return
 
   const reply = async (text: string, itemId: string | null = null) => {
-    await replyText(event.replyToken!, text)
-    await saveOutgoing(admin, { member_id: member.id, item_id: itemId, text, sender: 'bot' })
+    const sent = await replyText(event.replyToken!, text)
+    await saveOutgoing(admin, {
+      member_id: member.id,
+      item_id: itemId,
+      text,
+      sender: 'bot',
+      line_message_id: sent || null,
+    })
   }
 
   switch (event.message.type) {
     case 'text':
-      return handleText(admin, member, event.message.id, event.message.text ?? '', reply)
+      return handleText(admin, member, event.message, reply)
     case 'image':
     case 'file':
       return handleAttachment(admin, member, event.message, reply)
@@ -152,22 +160,25 @@ async function handlePostback(admin: SupabaseClient, member: DevDeskMember, even
     isApprover: member.is_approver,
     memberLabel: member.label,
   })
-  await replyText(event.replyToken, text)
-  await saveOutgoing(admin, { member_id: member.id, text, sender: 'bot' })
+  const sent = await replyText(event.replyToken, text)
+  await saveOutgoing(admin, { member_id: member.id, text, sender: 'bot', line_message_id: sent || null })
 }
 
 async function handleText(
   admin: SupabaseClient,
   member: DevDeskMember,
-  lineMessageId: string,
-  text: string,
+  message: NonNullable<LineEvent['message']>,
   reply: Reply
 ) {
+  const text = message.text ?? ''
+  // 「これを画像にして」のように、LINE のリプライで前の文を引用して頼まれたとき
+  const quoted = await findQuotedMessage(admin, member.id, message.quotedMessageId)
   const messageId = await saveIncoming(admin, {
     member_id: member.id,
     kind: 'text',
     text,
-    line_message_id: lineMessageId,
+    line_message_id: message.id,
+    quoted_message_id: quoted?.id ?? null,
   })
   if (!messageId) return // 送り直しで2回目に届いたもの
 
@@ -185,6 +196,7 @@ async function handleText(
         memberLabel: member.label ?? '登録ずみの人',
         openItems,
         history,
+        quoted,
         manual,
         internalManual,
       })
