@@ -37,7 +37,22 @@ const log = (msg) => appendFileSync(LOG, `${new Date().toISOString()} ${msg}\n`)
 if (existsSync(LOCK) && Date.now() - statSync(LOCK).mtimeMs < 10 * 60 * 1000) process.exit(0)
 writeFileSync(LOCK, String(process.pid))
 
+/**
+ * 見回り用の作業用コピーを最新の master にそろえる（ここでは作業しない）。
+ * 子が使う desk.mjs・手順書だけでなく、毎朝の点検（daily-obvious-check.mjs）もここから動くので、
+ * 件がない回も毎回そろえる（2026-12-18：件が来たときだけそろえていたため、古いままになっていた）。
+ */
+function refreshRunner() {
+  const runner = 'C:/houkago-desk-runner'
+  if (DRY || !existsSync(runner)) return
+  const fetch = spawnSync('git', ['-C', runner, 'fetch', '-q', 'origin', 'master'], { timeout: 60000 })
+  if (fetch.status !== 0) return log(`作業用コピーの fetch に失敗: ${String(fetch.stderr ?? '').trim()}`)
+  const co = spawnSync('git', ['-C', runner, 'checkout', '-q', '--detach', 'origin/master'], { timeout: 60000 })
+  if (co.status !== 0) log(`作業用コピーの checkout に失敗: ${String(co.stderr ?? '').trim()}`)
+}
+
 async function main() {
+  refreshRunner()
   const api = db(loadEnv())
   const now = Date.now()
 
@@ -81,13 +96,6 @@ async function main() {
   if (DRY) {
     console.log(message)
     return
-  }
-
-  // 子が使う desk.mjs と手順書を最新の master にそろえる（見回り用の作業用コピーなので、ここでは作業しない）
-  const runner = 'C:/houkago-desk-runner'
-  if (existsSync(runner)) {
-    spawnSync('git', ['-C', runner, 'fetch', '-q', 'origin', 'master'], { timeout: 60000 })
-    spawnSync('git', ['-C', runner, 'checkout', '-q', '--detach', 'origin/master'], { timeout: 60000 })
   }
 
   const res = spawnSync(T3, ['thread', 'send', HOUKAGO_THREAD_ID, '-'], {
