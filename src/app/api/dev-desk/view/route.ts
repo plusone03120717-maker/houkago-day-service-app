@@ -3,13 +3,16 @@ import { createAdminClient } from '@/lib/support/bot'
 import { verifyLineAccessToken, verifyLineAccessTokenChannel } from '@/lib/line/verify-id-token'
 import {
   DEV_DESK_LIFF_CHANNEL_ID,
+  getConversation,
   getViewerItem,
   isDevDeskApprover,
+  listConversations,
   listViewerItems,
 } from '@/lib/dev-desk/viewer'
 
 /**
- * 開発窓口の LIFF 画面から、件の中身を読む。
+ * 開発窓口の LIFF 画面から、件の中身・やり取りを読む。
+ * - ?code=R-004 … その件／?talk=list … やり取りの一覧（人ごと）／?talk=<人の id> … その人とのやり取り／なし … 件の一覧
  * 見られるのは、開発窓口の承認役（依頼主）の LINE だけ。
  * LIFF のアクセストークンが開発窓口の LIFF のチャネルで発行されたものかも確かめる
  * （ほかのチャネルのトークンを使い回されないため）。
@@ -30,6 +33,15 @@ export async function GET(req: NextRequest) {
   const admin = createAdminClient()
   if (!(await isDevDeskApprover(admin, lineUserId))) {
     return NextResponse.json({ error: 'この画面は大石彰人さんだけが見られます' }, { status: 403 })
+  }
+
+  const noStore = { headers: { 'Cache-Control': 'no-store' } }
+  const talk = req.nextUrl.searchParams.get('talk')
+  if (talk === 'list') return NextResponse.json({ talks: await listConversations(admin) }, noStore)
+  if (talk) {
+    const conversation = await getConversation(admin, talk)
+    if (!conversation) return NextResponse.json({ error: 'この人とのやり取りは見つかりませんでした' }, { status: 404 })
+    return NextResponse.json({ conversation }, noStore)
   }
 
   const code = req.nextUrl.searchParams.get('code')

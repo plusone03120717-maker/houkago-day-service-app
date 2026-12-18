@@ -1,4 +1,13 @@
-import { KIND_LABEL, STATUS_LABEL, type ViewerItem, type ViewerListItem } from '@/lib/dev-desk/viewer'
+import {
+  KIND_LABEL,
+  MEMBER_STATUS_LABEL,
+  STATUS_LABEL,
+  senderLabel,
+  type ConversationListItem,
+  type ViewerItem,
+  type ViewerListItem,
+  type ViewerMessage,
+} from '@/lib/dev-desk/viewer'
 
 /**
  * 開発窓口の件の中身・一覧の表示。LIFF（スマホ）と管理アプリ（パソコン）で同じものを使う。
@@ -74,24 +83,120 @@ export function DevDeskItemView({ item }: { item: ViewerItem }) {
 
       <section className="rounded-lg border bg-white p-4">
         <h2 className="mb-2 text-sm font-bold text-gray-700">やり取り</h2>
-        <ul className="space-y-2">
-          {item.messages.map((m, i) => (
-            <li key={i} className={m.direction === 'in' ? 'text-left' : 'text-right'}>
-              <div
-                className={`inline-block max-w-[90%] whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-left text-sm ${
-                  m.direction === 'in' ? 'bg-gray-100 text-gray-900' : 'bg-green-50 text-gray-900'
-                }`}
-              >
-                {m.kind === 'text' ? m.text : m.kind === 'image' ? '（画像）' : m.kind === 'file' ? '（ファイル）' : '（その他）'}
-              </div>
-              <div className="text-[11px] text-gray-400">
-                {m.direction === 'in' ? item.requester : m.sender === 'claude_code' ? 'パソコンの Claude' : 'Bot'}・{fmt(m.createdAt)}
-              </div>
-            </li>
-          ))}
-        </ul>
+        <MessageList messages={item.messages} requester={item.requester} />
       </section>
     </div>
+  )
+}
+
+/**
+ * やり取りの吹き出し。左が届いたもの、右がこちらから送ったもの。
+ * hrefForItem を渡すと、件のやり取りに番号の札を付けて、その件へ飛べるようにする。
+ */
+export function MessageList({
+  messages,
+  requester,
+  hrefForItem,
+}: {
+  messages: ViewerMessage[]
+  requester: string
+  hrefForItem?: (code: string) => string
+}) {
+  if (messages.length === 0) return <p className="text-sm text-gray-500">まだやり取りはありません。</p>
+  return (
+    <ul className="space-y-2">
+      {messages.map((m, i) => (
+        <li key={i} className={m.direction === 'in' ? 'text-left' : 'text-right'}>
+          <div
+            className={`inline-block max-w-[90%] whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-left text-sm ${
+              m.direction === 'in'
+                ? 'bg-gray-100 text-gray-900'
+                : m.sender === 'owner'
+                  ? 'bg-sky-100 text-gray-900'
+                  : 'bg-green-50 text-gray-900'
+            }`}
+          >
+            <MessageBody m={m} />
+          </div>
+          <div className="text-[11px] text-gray-400">
+            {m.direction === 'in' ? requester : senderLabel(m.sender)}・{fmt(m.createdAt)}
+            {hrefForItem && m.itemCode && (
+              <>
+                {'・'}
+                <a href={hrefForItem(m.itemCode)} className="font-mono text-blue-600 underline">
+                  {m.itemCode}
+                </a>
+              </>
+            )}
+          </div>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function MessageBody({ m }: { m: ViewerMessage }) {
+  if (m.kind === 'text') return <>{m.text}</>
+  if (m.kind === 'image' && m.fileUrl) {
+    return (
+      <a href={m.fileUrl} target="_blank" rel="noreferrer">
+        {/* eslint-disable-next-line @next/next/no-img-element -- 署名つきの一時 URL なので next/image を通さない */}
+        <img src={m.fileUrl} alt="送られた画像" className="max-h-64 rounded" />
+      </a>
+    )
+  }
+  if (m.kind === 'file' && m.fileUrl) {
+    return (
+      <a href={m.fileUrl} target="_blank" rel="noreferrer" className="text-blue-600 underline">
+        （ファイルを開く）
+      </a>
+    )
+  }
+  return <>{m.kind === 'image' ? '（画像）' : m.kind === 'file' ? '（ファイル）' : '（その他）'}</>
+}
+
+/** やり取りの一覧（人ごと） */
+export function ConversationList({
+  items,
+  hrefFor,
+}: {
+  items: ConversationListItem[]
+  hrefFor: (memberId: string) => string
+}) {
+  if (items.length === 0) return <p className="text-sm text-gray-500">まだだれも友だち追加していません。</p>
+  return (
+    <ul className="divide-y rounded-lg border bg-white">
+      {items.map((it) => (
+        <li key={it.memberId}>
+          <a href={hrefFor(it.memberId)} className="block px-4 py-3 hover:bg-gray-50">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500">
+              <span className="text-sm font-bold text-gray-900">{it.name}</span>
+              {it.status !== 'active' && (
+                <span className="rounded bg-gray-100 px-2 py-0.5">{MEMBER_STATUS_LABEL[it.status] ?? it.status}</span>
+              )}
+              {it.lastAt && <span>{fmt(it.lastAt)}</span>}
+            </div>
+            {it.lastText && <div className="mt-0.5 truncate text-sm text-gray-600">{it.lastText}</div>}
+          </a>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** 件の一覧とやり取りの一覧を切りかえる見出し */
+export function DevDeskTabs({ current, itemsHref, talksHref }: { current: 'items' | 'talks'; itemsHref: string; talksHref: string }) {
+  const tab = (active: boolean) =>
+    `rounded-full px-3 py-1 text-sm ${active ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`
+  return (
+    <nav className="flex gap-2">
+      <a href={itemsHref} className={tab(current === 'items')}>
+        件の一覧
+      </a>
+      <a href={talksHref} className={tab(current === 'talks')}>
+        やり取り
+      </a>
+    </nav>
   )
 }
 

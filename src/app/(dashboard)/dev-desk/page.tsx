@@ -2,7 +2,7 @@ import { notFound } from 'next/navigation'
 import { requireSessionUser } from '@/lib/auth'
 import { createAdminClient } from '@/lib/support/bot'
 import { DEV_DESK_VIEWER_USER_IDS, listViewerItems } from '@/lib/dev-desk/viewer'
-import { DevDeskItemList } from '@/components/dev-desk/item-view'
+import { DevDeskItemList, DevDeskTabs } from '@/components/dev-desk/item-view'
 
 export const dynamic = 'force-dynamic'
 
@@ -21,6 +21,7 @@ export default async function DevDeskListPage() {
         <h1 className="text-2xl font-bold text-gray-900">開発窓口</h1>
         <p className="text-sm text-gray-500">開発窓口の公式 LINE で受け付けた件です。この画面は大石彰人さんだけが見られます。</p>
       </div>
+      <DevDeskTabs current="items" itemsHref="/dev-desk" talksHref="/dev-desk/talk" />
       <DevDeskItemList items={items} hrefFor={(c) => `/dev-desk/${c}`} />
     </div>
   )

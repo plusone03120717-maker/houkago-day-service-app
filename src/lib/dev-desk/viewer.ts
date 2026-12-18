@@ -8,6 +8,10 @@ import { itemCode, parseItemCode } from './store'
  * - 管理アプリ：依頼主の「test」アカウント（DEV_DESK_VIEWER_USER_IDS）だけ。役職 admin では絞らない
  *   （admin はほかの職員にもいるため）
  * - LINE（LIFF）：開発窓口で承認役（is_approver）になっている LINE だけ
+ *
+ * 件の中身のほかに、人ごとのやり取り（Bot がその場で答えた質問など、件にならなかったものも含む）を
+ * 見る画面と、そこから大石彰人さんが自分で返事を送る欄もある（2026-12-18 依頼主
+ * 「Bot で対応しきれない事情があったときのために、やり取りを私も見られるように」）。
  */
 
 /** 管理アプリで中身を見られるアカウント（users.id）。依頼主の「test」 */
@@ -38,7 +42,38 @@ export type ViewerItem = {
   result: string | null
   createdAt: string
   updatedAt: string
-  messages: { direction: 'in' | 'out'; kind: string; text: string | null; sender: string | null; createdAt: string }[]
+  messages: ViewerMessage[]
+}
+
+/** やり取りの1通。画像・ファイルは、1時間だけ開ける URL を付ける */
+export type ViewerMessage = {
+  direction: 'in' | 'out'
+  kind: string
+  text: string | null
+  /** out のとき：bot = Bot／claude_code = パソコンの Claude／owner = 大石彰人さん */
+  sender: string | null
+  createdAt: string
+  /** どの件のやり取りか（件にならなかったものは null） */
+  itemCode: string | null
+  fileUrl: string | null
+}
+
+/** やり取りの画面の一覧の1行（窓口に友だち追加した人ごと） */
+export type ConversationListItem = {
+  memberId: string
+  name: string
+  status: string
+  lastAt: string | null
+  lastText: string | null
+}
+
+export type Conversation = {
+  memberId: string
+  name: string
+  status: string
+  messages: ViewerMessage[]
+  /** 返事を件に付けるときの選択肢（その人の、終わっていない件） */
+  openItems: { code: string; title: string }[]
 }
 
 export type ViewerListItem = Pick<ViewerItem, 'code' | 'kind' | 'status' | 'title' | 'requester' | 'updatedAt'>
@@ -93,7 +128,7 @@ export async function getViewerItem(admin: SupabaseClient, code: string): Promis
   if (!row) return null
   const { data: msgs } = await admin
     .from('dev_desk_messages')
-    .select('direction, kind, text, sender, created_at')
+    .select(MESSAGE_COLUMNS)
     .eq('item_id', row.id)
     .order('created_at', { ascending: true })
     .limit(200)
@@ -110,12 +145,111 @@ export async function getViewerItem(admin: SupabaseClient, code: string): Promis
     result: row.result,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    messages: ((msgs ?? []) as { direction: 'in' | 'out'; kind: string; text: string | null; sender: string | null; created_at: string }[]).map((m) => ({
-      direction: m.direction,
-      kind: m.kind,
-      text: m.text,
-      sender: m.sender,
-      createdAt: m.created_at,
+    messages: await toViewerMessages(admin, (msgs ?? []) as unknown as MessageRow[]),
+  }
+}
+
+const MESSAGE_COLUMNS = 'direction, kind, text, sender, storage_path, created_at, dev_desk_items(item_no)'
+
+type MessageRow = {
+  direction: 'in' | 'out'
+  kind: string
+  text: string | null
+  sender: string | null
+  storage_path: string | null
+  created_at: string
+  dev_desk_items: { item_no: number } | null
+}
+
+/** 画像・ファイルの URL は1時間だけ開ける（バケットは非公開のまま） */
+async function toViewerMessages(admin: SupabaseClient, rows: MessageRow[]): Promise<ViewerMessage[]> {
+  const paths = rows.map((r) => r.storage_path).filter((p): p is string => !!p)
+  const urls = new Map<string, string>()
+  if (paths.length > 0) {
+    const { data } = await admin.storage.from('dev-desk').createSignedUrls(paths, 60 * 60)
+    for (const d of data ?? []) if (d.path && d.signedUrl) urls.set(d.path, d.signedUrl)
+  }
+  return rows.map((m) => ({
+    direction: m.direction,
+    kind: m.kind,
+    text: m.text,
+    sender: m.sender,
+    createdAt: m.created_at,
+    itemCode: m.dev_desk_items ? itemCode(m.dev_desk_items.item_no) : null,
+    fileUrl: m.storage_path ? (urls.get(m.storage_path) ?? null) : null,
+  }))
+}
+
+export type MemberRow = {
+  id: string
+  label: string | null
+  line_display_name: string | null
+  line_user_id: string
+  status: string
+}
+
+/** やり取りの一覧（窓口に友だち追加した人ごと。最後に動いた順） */
+export async function listConversations(admin: SupabaseClient): Promise<ConversationListItem[]> {
+  const { data } = await admin
+    .from('dev_desk_members')
+    .select('id, label, line_display_name, line_user_id, status')
+    .neq('status', 'blocked')
+  const members = (data ?? []) as MemberRow[]
+  const rows = await Promise.all(
+    members.map(async (m) => {
+      const { data: last } = await admin
+        .from('dev_desk_messages')
+        .select('kind, text, created_at')
+        .eq('member_id', m.id)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle()
+      const l = last as { kind: string; text: string | null; created_at: string } | null
+      return {
+        memberId: m.id,
+        name: m.label || m.line_display_name || '（名前なし）',
+        status: m.status,
+        lastAt: l?.created_at ?? null,
+        lastText: l ? (l.kind === 'text' ? l.text : l.kind === 'image' ? '（画像）' : '（ファイル）') : null,
+      }
+    })
+  )
+  return rows.sort((a, b) => (b.lastAt ?? '').localeCompare(a.lastAt ?? ''))
+}
+
+/** 1人とのやり取り（新しい方から300通を、古い順に並べる）。いない人なら null */
+export async function getConversation(admin: SupabaseClient, memberId: string): Promise<Conversation | null> {
+  if (!/^[0-9a-f-]{36}$/i.test(memberId)) return null
+  const { data } = await admin
+    .from('dev_desk_members')
+    .select('id, label, line_display_name, line_user_id, status')
+    .eq('id', memberId)
+    .maybeSingle()
+  const m = data as MemberRow | null
+  if (!m) return null
+  const [{ data: msgs }, { data: items }] = await Promise.all([
+    admin
+      .from('dev_desk_messages')
+      .select(MESSAGE_COLUMNS)
+      .eq('member_id', m.id)
+      .order('created_at', { ascending: false })
+      .limit(300),
+    admin
+      .from('dev_desk_items')
+      .select('item_no, title')
+      .eq('member_id', m.id)
+      .not('status', 'in', '(done,cancelled,rejected)')
+      .order('updated_at', { ascending: false })
+      .limit(20),
+  ])
+  return {
+    memberId: m.id,
+    name: m.label || m.line_display_name || '（名前なし）',
+    status: m.status,
+    messages: await toViewerMessages(admin, ((msgs ?? []) as unknown as MessageRow[]).reverse()),
+    openItems: ((items ?? []) as { item_no: number; title: string }[]).map((i) => ({
+      code: itemCode(i.item_no),
+      title: i.title,
     })),
   }
 }
@@ -138,6 +272,17 @@ export const KIND_LABEL: Record<string, string> = {
   data_change: 'データの変更',
   app_change: 'アプリの変更',
   other: 'その他',
+}
+
+/** だれが書いたか（out のとき） */
+export function senderLabel(sender: string | null): string {
+  return sender === 'claude_code' ? 'パソコンの Claude' : sender === 'owner' ? '大石彰人' : 'Bot'
+}
+
+export const MEMBER_STATUS_LABEL: Record<string, string> = {
+  pending: '未登録',
+  active: '登録ずみ',
+  blocked: '止めた',
 }
 
 export const STATUS_LABEL: Record<string, string> = {
